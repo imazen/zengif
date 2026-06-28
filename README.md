@@ -1,42 +1,54 @@
-# zengif [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zengif/ci.yml?style=flat-square&label=CI)](https://github.com/imazen/zengif/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zengif?style=flat-square)](https://crates.io/crates/zengif) [![lib.rs](https://img.shields.io/crates/v/zengif?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/zengif) [![docs.rs](https://img.shields.io/docsrs/zengif?style=flat-square)](https://docs.rs/zengif) [![codecov](https://img.shields.io/codecov/c/github/imazen/zengif?style=flat-square)](https://codecov.io/gh/imazen/zengif) [![MSRV](https://img.shields.io/badge/MSRV-1.93-blue?style=flat-square)](https://doc.rust-lang.org/cargo/reference/manifest.html#the-rust-version-field) [![license](https://img.shields.io/crates/l/zengif?style=flat-square)](https://github.com/imazen/zengif#license)
+# zengif [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zengif/ci.yml?style=flat-square&label=CI)](https://github.com/imazen/zengif/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zengif?style=flat-square)](https://crates.io/crates/zengif) [![lib.rs](https://img.shields.io/crates/v/zengif?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/zengif) [![docs.rs](https://img.shields.io/docsrs/zengif?style=flat-square)](https://docs.rs/zengif) [![license](https://img.shields.io/crates/l/zengif?style=flat-square)](#license) [![MSRV](https://img.shields.io/badge/MSRV-1.93-blue?style=flat-square)](https://doc.rust-lang.org/cargo/reference/manifest.html#the-rust-version-field) [![codecov](https://img.shields.io/codecov/c/github/imazen/zengif?style=flat-square)](https://codecov.io/gh/imazen/zengif)
 
-A GIF codec built for servers: streaming, memory-bounded, and thoroughly tested.
+zengif is a GIF codec built for servers: zero-trust decoding of untrusted uploads, bounded and tracked memory, cooperative cancellation, frame-by-frame streaming, and complete animation support (every disposal method, transparency, timing, and loop count). Pure Rust, `#![forbid(unsafe_code)]`, `no_std`-compatible (core types without `std`), built on the well-maintained [`gif`](https://crates.io/crates/gif) crate.
 
 > **Licensing note:** The default features include `zenquant` (AGPL-3.0-or-later).
 > A plain `cargo add zengif` pulls in AGPL-licensed code. For MIT/Apache-2.0-only
 > licensing, use `default-features = false` and select a permissive quantizer
-> (e.g., `quantette`, `quantizr`, or `color_quant`). See [Quantizer Options](#quantizer-options).
+> (e.g., `quantette`, `quantizr`, or `color_quant`). See [Quantizer options](#quantizer-options).
 
-## Getting Started
+## Quick start
 
-```bash
-cargo add zengif
+```toml
+[dependencies]
+zengif = "0.7"
 ```
 
 ### Decode a GIF
 
 ```rust
-use zengif::{Decoder, Limits, Unstoppable};
-use std::fs::File;
-use std::io::BufReader;
+use zengif::{decode_gif, Limits, Unstoppable};
 
 fn main() -> zengif::Result<()> {
-    let file = File::open("animation.gif")?;
-    let reader = BufReader::new(file);
+    let bytes = std::fs::read("animation.gif")?;
 
-    let mut decoder = Decoder::new(reader, Limits::default(), &Unstoppable)?;
+    // One-shot, in-memory decode. Every frame is composited to a full-canvas
+    // RGBA buffer; Limits::default() applies server-safe ceilings (see below).
+    let (meta, frames, _stats) = decode_gif(&bytes, Limits::default(), &Unstoppable)?;
 
-    println!("{}x{}, {} frames",
-        decoder.metadata().width,
-        decoder.metadata().height,
-        decoder.metadata().frame_count);
+    println!("{}x{}, {} frames", meta.width, meta.height, frames.len());
+    for frame in &frames {
+        // frame.pixels: Vec<Rgba> — full canvas, disposal + transparency applied
+        // frame.delay:  u16       — frame delay in centiseconds (1/100 s)
+    }
+    Ok(())
+}
+```
+
+For large or untrusted streams, decode frame-by-frame instead of materializing the
+whole `Vec` — `Decoder::new` takes any `std::io::Read`:
+
+```rust
+use zengif::{Decoder, Limits, Unstoppable};
+
+fn main() -> zengif::Result<()> {
+    let file = std::io::BufReader::new(std::fs::File::open("animation.gif")?);
+    let mut decoder = Decoder::new(file, Limits::default(), &Unstoppable)?;
 
     while let Some(frame) = decoder.next_frame()? {
-        // frame.pixels: Vec<Rgba> - fully composited with transparency
-        // frame.delay: u16 - delay in centiseconds (100ths of a second)
-        println!("Frame {}: {}ms delay", frame.index, frame.delay as u32 * 10);
+        // frame.index, frame.delay, frame.pixels (full-canvas Vec<Rgba>)
     }
-
+    println!("peak buffer usage: {} bytes", decoder.stats().peak());
     Ok(())
 }
 ```
@@ -47,13 +59,12 @@ fn main() -> zengif::Result<()> {
 use zengif::{EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Rgba, Unstoppable};
 
 fn main() -> zengif::Result<()> {
-    let width = 100;
-    let height = 100;
+    let (width, height) = (100, 100);
 
-    // Create 3 frames of solid colors
-    let red: Vec<Rgba> = (0..width*height).map(|_| Rgba::rgb(255, 0, 0)).collect();
-    let green: Vec<Rgba> = (0..width*height).map(|_| Rgba::rgb(0, 255, 0)).collect();
-    let blue: Vec<Rgba> = (0..width*height).map(|_| Rgba::rgb(0, 0, 255)).collect();
+    // Three solid-color frames.
+    let red:   Vec<Rgba> = vec![Rgba::rgb(255, 0, 0); width as usize * height as usize];
+    let green: Vec<Rgba> = vec![Rgba::rgb(0, 255, 0); width as usize * height as usize];
+    let blue:  Vec<Rgba> = vec![Rgba::rgb(0, 0, 255); width as usize * height as usize];
 
     let config = EncoderConfig::new().repeat(Repeat::Infinite);
     let limits = Limits::default();
@@ -67,12 +78,15 @@ fn main() -> zengif::Result<()> {
     encoder.add_frame(FrameInput::new(width, height, 50, green))?; // 500ms
     encoder.add_frame(FrameInput::new(width, height, 50, blue))?;  // 500ms
 
-    let output = encoder.finish()?;
-
+    let output: Vec<u8> = encoder.finish()?;
     std::fs::write("output.gif", &output)?;
     Ok(())
 }
 ```
+
+The three layers — `EncoderConfig` (knobs) → `EncodeRequest<'a>` (dimensions +
+limits + cancellation) → `Encoder<'a>` (streaming `add_frame`/`finish`) — keep the
+common path short while exposing every knob on the config.
 
 ### Decode → re-encode (transcode)
 
@@ -161,27 +175,27 @@ Because `pixels` is full-canvas (disposal + transparency already applied), you s
 `FrameInput` with the same `width`/`height` and never deal with frame offsets on the
 re-encode side.
 
-## Why zengif?
+## What zengif adds over `gif`
 
-If you're building a server that handles untrusted GIF uploads, you need:
+zengif wraps the well-maintained [`gif`](https://crates.io/crates/gif) crate and layers on
+the pieces a service handling untrusted GIF uploads needs:
 
-- **Memory limits** - Reject oversized images before allocating
-- **Cancellation** - Stop processing if the request is cancelled
-- **Error context** - Know exactly where parsing failed
-- **Correct compositing** - Handle all disposal methods and transparency
+- **Frame compositing built in** — every decoded frame arrives as a full-canvas RGBA buffer
+  with disposal methods and 1-bit transparency already applied. (The `gif` crate exposes raw
+  sub-frames; [`gif-dispose`](https://crates.io/crates/gif-dispose) is the usual companion
+  for compositing — zengif folds that step in.)
+- **Bounded, tracked memory** — header-first validation rejects oversized inputs *before*
+  allocation, every large allocation is fallible, and usage is counted against a configurable
+  ceiling and exposed via `Stats`.
+- **Cooperative cancellation** — stop a decode or encode mid-stream when a client disconnects,
+  via the [`enough`](https://crates.io/crates/enough) `Stop` trait.
+- **Error tracing** — every error carries its `file:line` capture site (via
+  [`whereat`](https://crates.io/crates/whereat)) for structured production logs.
+- **Quantized encoding** — pluggable palette quantizers with frame differencing and
+  shared-palette modes for small animated output, plus an automatic byte-exact fast path for
+  grayscale content.
 
-zengif builds on the excellent [`gif`](https://crates.io/crates/gif) crate, adding these production features:
-
-| Feature | gif crate | zengif |
-|---------|-----------|--------|
-| Streaming decode | ✅ | ✅ |
-| Memory limits | ✅ | ✅ |
-| Frame compositing | ❌ (use gif-dispose) | ✅ built-in |
-| Cooperative cancellation | ❌ | ✅ |
-| Error tracing (file:line) | ❌ | ✅ |
-| High-quality encoding | ❌ | ✅ (optional) |
-
-## Memory Protection
+## Memory protection
 
 **`Limits::default()` is bomb-protected, not unbounded.** zengif's `Limits::default()`
 already enforces server-safe ceilings, so the quick-start examples above are guarded out of
@@ -251,7 +265,7 @@ let mut decoder = Decoder::new(reader, Limits::default(), &stop)?;
 
 Any type implementing `enough::Stop` works here. zengif re-exports `Unstoppable` for cases where cancellation isn't needed.
 
-## Error Diagnostics
+## Error diagnostics
 
 When something goes wrong, you get the full story:
 
@@ -292,7 +306,7 @@ match decode_gif(gif_bytes, Limits::default(), &Unstoppable) {
 }
 ```
 
-## High-Quality Encoding
+## Encoding and quantizers
 
 With default features, `zenquant` is enabled and selected automatically:
 
@@ -314,7 +328,14 @@ let config = EncoderConfig::new()
     .quantizer(Quantizer::imagequant());
 ```
 
-### Quantizer Options
+When every opaque pixel of a frame is gray (`R == G == B` — document scans, plots, line
+art), the encoder takes an **automatic, byte-exact fast path**: it builds the exact 8-bit
+gray palette directly and skips the general histogram + k-means search. It engages only at
+lossless intent (`quality == 100` / `with_lossless(true)`), is content-detected with one
+early-exiting scan, and never costs bytes — color frames fall straight through to the
+configured quantizer. See the [grayscale rate/distortion analysis](https://github.com/imazen/zengif/blob/main/benchmarks/grayscale_rd_2026-06-13.md).
+
+### Quantizer options
 
 Auto-selection priority (top to bottom):
 
@@ -344,82 +365,111 @@ For WASM or embedded, disable the default `std` feature:
 zengif = { version = "0.7", default-features = false }
 ```
 
-You get core types (`Rgba`, `Limits`, `GifError`, etc.) but not the codec. Useful when you need to share types between WASM and native code.
+You get core types (`Rgba`, `Limits`, `GifError`, etc.) but not the codec (decode/encode need
+`std::io`). Useful when you need to share types between WASM and native code. The core types
+are verified to compile for `wasm32-unknown-unknown`.
 
-## Performance
+<!-- crates.io:skip-start -->
+## Benchmarks
 
-Approximate throughput on AMD Ryzen 9 5900X (single-threaded, not independently verified -- run `benches/codec.rs` to reproduce):
+Benchmark sources live in [`benches/`](https://github.com/imazen/zengif/tree/main/benches)
+(`codec.rs`, `decode_bench.rs`); committed results and their provenance are under
+[`benchmarks/`](https://github.com/imazen/zengif/tree/main/benchmarks) — see
+[`benchmarks/README.md`](https://github.com/imazen/zengif/blob/main/benchmarks/README.md)
+for the index and reproduction steps. All runs use runtime SIMD dispatch (**no**
+`-C target-cpu=native`).
 
-| Operation | Throughput |
-|-----------|------------|
-| Decode (composited) | ~150 MB/s |
-| Encode (quantized) | ~40 MB/s |
-| Encode (pre-indexed) | ~200 MB/s |
+Measured, committed findings:
+
+- **Grayscale fast path** ([`grayscale_rd_2026-06-13.md`](https://github.com/imazen/zengif/blob/main/benchmarks/grayscale_rd_2026-06-13.md)) —
+  on the 28 strictly-grayscale images of the imazen-26 corpus, the gray fast path is
+  **byte-for-byte identical to the best lossless backend on all 28** and **~8.5× faster**
+  (mean) than the `zenquant` baseline, with byte-exact round-trips. It already sits on the
+  lossless optimum (LZW size is invariant to palette order), so there is no lossless byte
+  left to recover.
+- **Encode peak memory** ([`zengif_encode_mem_2026-06-23.tsv`](https://github.com/imazen/zengif/blob/main/benchmarks/zengif_encode_mem_2026-06-23.tsv)) —
+  single-frame VmHWM scales as roughly **1.6 MB + 41.5 B/px** (zenquant / imagequant resource
+  profile), the model the `heuristics` resource estimator is calibrated against.
+
+Reproduce the microbenchmarks:
+
+```sh
+git clone https://github.com/imazen/zengif && cd zengif
+cargo bench --bench codec          # encode/decode groups (zenbench, criterion-compat)
+cargo bench --bench decode_bench   # decode-focused groups
+```
+<!-- crates.io:skip-end -->
+
+## AI-generated code notice
+
+Developed with Claude (Anthropic). Not all code has been manually reviewed. Review critical paths before production use.
+
+## License
+
+zengif itself is **MIT OR Apache-2.0**, at your option.
+
+**Default features pull in AGPL code.** The `zenquant` quantizer (enabled by default) is
+AGPL-3.0-or-later. The `imagequant` quantizer is GPL-3.0-or-later
+([commercial license available from upstream](https://pngquant.org)). For fully permissive
+licensing, disable defaults and use `quantette`, `quantizr`, or `color_quant`:
+
+```toml
+zengif = { version = "0.7", default-features = false, features = ["std", "quantette"] }
+```
+
+- Apache License 2.0 — [LICENSE-APACHE](https://github.com/imazen/zengif/blob/main/LICENSE-APACHE)
+- MIT License — [LICENSE-MIT](https://github.com/imazen/zengif/blob/main/LICENSE-MIT)
 
 ## Image tech I maintain
 
 | | |
 |:--|:--|
-| State of the art codecs* | [zenjpeg] · [zenpng] · [zenwebp] · **zengif** · [zenavif] ([rav1d-safe] · [zenrav1e] · [zenavif-parse] · [zenavif-serialize]) · [zenjxl] ([jxl-encoder] · [zenjxl-decoder]) · [zentiff] · [zenbitmaps] · [heic] · [zenraw] · [zenpdf] · [ultrahdr] · [mozjpeg-rs] · [webpx] |
-| Compression | [zenflate] · [zenzop] |
-| Processing | [zenresize] · [zenfilters] · [zenquant] · [zenblend] |
-| Metrics | [zensim] · [fast-ssim2] · [butteraugli] · [resamplescope-rs] · [codec-eval] · [codec-corpus] |
-| Pixel types & color | [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] |
-| Pipeline | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] |
-| ImageResizer | [ImageResizer] (C#) — 24M+ NuGet downloads across all packages |
-| [Imageflow][] | Image optimization engine (Rust) — [.NET][imageflow-dotnet] · [node][imageflow-node] · [go][imageflow-go] — 9M+ NuGet downloads across all packages |
-| [Imageflow Server][] | [The fast, safe image server](https://www.imazen.io/) (Rust+C#) — 552K+ NuGet downloads, deployed by Fortune 500s and major brands |
+| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · **zengif** · [zenavif] · [zenjxl] · [zenbitmaps] · [heic] · [zentiff] · [zenpdf] · [zensvg] · [zenjp2] · [zenraw] · [ultrahdr] |
+| Codec internals | [zenjxl-decoder] · [jxl-encoder] · [zenrav1e] · [rav1d-safe] · [zenavif-parse] · [zenavif-serialize] |
+| Compression | [zenflate] · [zenzop] · [zenzstd] |
+| Processing | [zenresize] · [zenquant] · [zenblend] · [zenfilters] · [zensally] · [zentone] |
+| Pixels & color | [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] |
+| Pipeline & framework | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zentract] |
+| Metrics | [zensim] · [fast-ssim2] · [butteraugli] · [zenmetrics] · [resamplescope-rs] |
+| Pickers & ML | [zenanalyze] · [zenpredict] · [zenpicker] |
+| Products | [Imageflow] image engine ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) |
 
-<sub>* as of 2026</sub>
+<sub>¹ pure-Rust, `#![forbid(unsafe_code)]` codecs, as of 2026</sub>
 
 ### General Rust awesomeness
 
-[archmage] · [magetypes] · [enough] · [whereat] · [zenbench] · [cargo-copter]
+[zenbench] · [archmage] · [magetypes] · [enough] · [whereat] · [cargo-copter]
 
-[And other projects](https://www.imazen.io/open-source) · [GitHub @imazen](https://github.com/imazen) · [GitHub @lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith) · [NuGet](https://www.nuget.org/profiles/imazen) (over 30 million downloads / 87 packages)
-
-## AI-Generated Code Notice
-
-Developed with Claude (Anthropic). Not all code manually reviewed. Review critical paths before production use.
-
-## License
-
-zengif itself is MIT or Apache-2.0, at your option.
-
-**Default features pull in AGPL code.** The `zenquant` quantizer (enabled by default) is AGPL-3.0-or-later. The `imagequant` quantizer is GPL-3.0-or-later ([commercial license available from upstream](https://pngquant.org)). For fully permissive licensing, disable defaults and use `quantette`, `quantizr`, or `color_quant`.
-
----
-
-**100% safe Rust** - `#![forbid(unsafe_code)]`
+[Open source](https://www.imazen.io/open-source) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
 
 [zenjpeg]: https://github.com/imazen/zenjpeg
 [zenpng]: https://github.com/imazen/zenpng
 [zenwebp]: https://github.com/imazen/zenwebp
 [zenavif]: https://github.com/imazen/zenavif
 [zenjxl]: https://github.com/imazen/zenjxl
-[zentiff]: https://github.com/imazen/zentiff
 [zenbitmaps]: https://github.com/imazen/zenbitmaps
-[heic]: https://github.com/imazen/heic-decoder-rs
-[zenraw]: https://github.com/imazen/zenraw
+[heic]: https://github.com/imazen/heic
+[zentiff]: https://github.com/imazen/zentiff
 [zenpdf]: https://github.com/imazen/zenpdf
+[zensvg]: https://github.com/imazen/zenextras
+[zenjp2]: https://github.com/imazen/zenextras
+[zenraw]: https://github.com/imazen/zenraw
 [ultrahdr]: https://github.com/imazen/ultrahdr
-[jxl-encoder]: https://github.com/imazen/jxl-encoder
 [zenjxl-decoder]: https://github.com/imazen/zenjxl-decoder
-[rav1d-safe]: https://github.com/imazen/rav1d-safe
+[jxl-encoder]: https://github.com/imazen/jxl-encoder
 [zenrav1e]: https://github.com/imazen/zenrav1e
-[mozjpeg-rs]: https://github.com/imazen/mozjpeg-rs
+[rav1d-safe]: https://github.com/imazen/rav1d-safe
 [zenavif-parse]: https://github.com/imazen/zenavif-parse
 [zenavif-serialize]: https://github.com/imazen/zenavif-serialize
-[webpx]: https://github.com/imazen/webpx
 [zenflate]: https://github.com/imazen/zenflate
 [zenzop]: https://github.com/imazen/zenzop
+[zenzstd]: https://github.com/imazen/zenzstd
 [zenresize]: https://github.com/imazen/zenresize
-[zenfilters]: https://github.com/imazen/zenfilters
 [zenquant]: https://github.com/imazen/zenquant
 [zenblend]: https://github.com/imazen/zenblend
-[zensim]: https://github.com/imazen/zensim
-[fast-ssim2]: https://github.com/imazen/fast-ssim2
-[butteraugli]: https://github.com/imazen/butteraugli
+[zenfilters]: https://github.com/imazen/zenfilters
+[zensally]: https://github.com/imazen/zensally
+[zentone]: https://github.com/imazen/zentone
 [zenpixels]: https://github.com/imazen/zenpixels
 [zenpixels-convert]: https://github.com/imazen/zenpixels
 [linear-srgb]: https://github.com/imazen/linear-srgb
@@ -429,18 +479,25 @@ zengif itself is MIT or Apache-2.0, at your option.
 [zencodecs]: https://github.com/imazen/zencodecs
 [zenlayout]: https://github.com/imazen/zenlayout
 [zennode]: https://github.com/imazen/zennode
-[Imageflow]: https://github.com/imazen/imageflow
-[Imageflow Server]: https://github.com/imazen/imageflow-server
-[imageflow-dotnet]: https://github.com/imazen/imageflow-dotnet
-[imageflow-node]: https://github.com/imazen/imageflow-node
-[imageflow-go]: https://github.com/imazen/imageflow-go
-[ImageResizer]: https://github.com/imazen/resizer
+[zenwasm]: https://github.com/imazen/zenwasm
+[zentract]: https://github.com/imazen/zentract
+[zensim]: https://github.com/imazen/zensim
+[fast-ssim2]: https://github.com/imazen/fast-ssim2
+[butteraugli]: https://github.com/imazen/butteraugli
+[zenmetrics]: https://github.com/imazen/zenmetrics
+[resamplescope-rs]: https://github.com/imazen/resamplescope-rs
+[zenanalyze]: https://github.com/imazen/zenanalyze
+[zenpredict]: https://github.com/imazen/zenanalyze
+[zenpicker]: https://github.com/imazen/zenanalyze
+[zenbench]: https://github.com/imazen/zenbench
 [archmage]: https://github.com/imazen/archmage
 [magetypes]: https://github.com/imazen/archmage
 [enough]: https://github.com/imazen/enough
 [whereat]: https://github.com/lilith/whereat
-[zenbench]: https://github.com/imazen/zenbench
 [cargo-copter]: https://github.com/imazen/cargo-copter
-[resamplescope-rs]: https://github.com/imazen/resamplescope-rs
-[codec-eval]: https://github.com/imazen/codec-eval
-[codec-corpus]: https://github.com/imazen/codec-corpus
+[Imageflow]: https://github.com/imazen/imageflow
+[Imageflow Server]: https://github.com/imazen/imageflow-dotnet-server
+[ImageResizer]: https://github.com/imazen/resizer
+[imageflow-dotnet]: https://github.com/imazen/imageflow-dotnet
+[imageflow-node]: https://github.com/imazen/imageflow-node
+[imageflow-go]: https://github.com/imazen/imageflow-go
