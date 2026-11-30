@@ -2,8 +2,8 @@
 use std::sync::Arc;
 use zencodec::encode::{AnimationFrameEncoder, EncodeJob, Encoder, EncoderConfig};
 use zenpixels::{
-    AlphaMode, Cicp, ColorSpace, PixelBuf, PixelFormat, Primaries, RenderingIntent, SampleLayout,
-    SignalRange, Transfer,
+    AlphaMode, Cicp, ColorSpace, PixelBuf, PixelFormat, RenderingIntent, SampleLayout, SignalRange,
+    Transfer,
 };
 
 fn rejected(pixels: PixelBuf, metadata: zencodec::Metadata) {
@@ -39,11 +39,19 @@ fn rejected(pixels: PixelBuf, metadata: zencodec::Metadata) {
 #[test]
 fn unsupported_color_and_alpha_are_rejected_before_admission() {
     for desc in [
-        PixelFormat::RGBA8_SRGB.with_primaries(Primaries::DisplayP3),
-        PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Linear),
-        PixelFormat::RGBA8_SRGB.with_transfer(Transfer::Unknown),
-        PixelFormat::RGBA8_SRGB.with_range(SignalRange::Narrow),
-        PixelFormat::RGBA8_SRGB.with_alpha(AlphaMode::Premultiplied),
+        PixelFormat::RGBA8_DISPLAY_P3,
+        PixelFormat::RGBA8_SRGB
+            .with_transfer(Transfer::Linear)
+            .unwrap(),
+        PixelFormat::RGBA8_SRGB
+            .with_transfer(Transfer::Unknown)
+            .unwrap(),
+        PixelFormat::RGBA8_SRGB
+            .with_range(SignalRange::Narrow)
+            .unwrap(),
+        PixelFormat::RGBA8_SRGB
+            .with_alpha(AlphaMode::Premultiplied)
+            .unwrap(),
     ] {
         rejected(
             PixelBuf::from_bytes(vec![20, 30, 40, 127], 1, 1, desc).unwrap(),
@@ -64,7 +72,8 @@ fn unsupported_color_and_alpha_are_rejected_before_admission() {
                     alpha: AlphaMode::Straight,
                     intent: RenderingIntent::default(),
                 },
-            ),
+            )
+            .unwrap(),
         )
         .unwrap(),
         zencodec::Metadata::default(),
@@ -80,7 +89,9 @@ fn unsupported_color_and_alpha_are_rejected_before_admission() {
 fn floats_must_be_declared_linear_sdr_and_finite() {
     for (desc, value) in [
         (
-            PixelFormat::RGBF32_LINEAR.with_transfer(Transfer::Srgb),
+            PixelFormat::RGBF32_LINEAR
+                .with_transfer(Transfer::Srgb)
+                .unwrap(),
             0.5f32,
         ),
         (PixelFormat::RGBF32_LINEAR, f32::NAN),

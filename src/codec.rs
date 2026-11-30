@@ -841,11 +841,11 @@ fn pixels_to_gif_rgba(
     let mut rgba = Vec::new();
     rgba.try_reserve_exact(count)
         .map_err(|_| GifError::AllocationFailed { requested: bytes })?;
-    let bpp = desc.layout.bytes_per_pixel();
+    let bpp = desc.layout().bytes_per_pixel();
     for y in 0..pixels.height() {
         stop.check().map_err(GifError::Cancelled)?;
         for pixel in pixels.row(y).chunks_exact(bpp) {
-            let value = match (desc.layout.sample, desc.layout.order) {
+            let value = match (desc.layout().sample(), desc.layout().order()) {
                 (SampleType::U8, ChannelOrder::Rgb) => {
                     crate::Rgba::rgb(pixel[0], pixel[1], pixel[2])
                 }
@@ -859,12 +859,12 @@ fn pixels_to_gif_rgba(
                     | ChannelOrder::Rgbx
                     | ChannelOrder::Bgrx,
                 ) => {
-                    let (r, b) = if desc.layout.order.is_bgr() {
+                    let (r, b) = if desc.layout().order().is_bgr() {
                         (pixel[2], pixel[0])
                     } else {
                         (pixel[0], pixel[2])
                     };
-                    let a = if desc.layout.order.has_padding_slot() {
+                    let a = if desc.layout().order().has_padding_slot() {
                         255
                     } else {
                         pixel[3]
@@ -908,7 +908,7 @@ fn pixels_to_gif_rgba(
 
 // GIF's admitted gray specs use the same transfer and range as its BT.709 RGB specs.
 fn gif_input_cicp(spec: &PixelFormat) -> Option<zenpixels::Cicp> {
-    match spec.color {
+    match *spec.color() {
         ColorSpace::Gray {
             transfer, range, ..
         } => Some(zenpixels::Cicp::new(
@@ -917,7 +917,7 @@ fn gif_input_cicp(spec: &PixelFormat) -> Option<zenpixels::Cicp> {
             0,
             range == zenpixels::SignalRange::Full,
         )),
-        _ => spec.color.project_cicp().ok(),
+        _ => spec.color().project_cicp().ok(),
     }
 }
 
@@ -1819,7 +1819,7 @@ fn convert_decoded_format(pixels: PixelBuf, target: GifOutput) -> PixelBuf {
     }
     let format = target.format();
     parts.storage = zenpixels::PixelStorage::U8(bytes);
-    parts.stride_bytes = parts.width as usize * format.layout.bytes_per_pixel();
+    parts.stride_bytes = parts.width as usize * format.layout().bytes_per_pixel();
     parts.format = format;
     PixelBuf::from_parts(parts).expect("packed GIF output dimensions")
 }
@@ -1965,7 +1965,7 @@ impl GifAnimationFrameDecoder {
     fn convert_canvas(&mut self, format: GifOutput) -> Result<(), At<CodecError>> {
         let pixels = self.decoder.canvas_pixels();
         let src = bytemuck::cast_slice(pixels);
-        let len = pixels.len() * format.format().layout.bytes_per_pixel();
+        let len = pixels.len() * format.format().layout().bytes_per_pixel();
         self.converted
             .try_reserve_exact(len.saturating_sub(self.converted.len()))
             .map_err(|_| GifError::AllocationFailed {
@@ -2117,7 +2117,10 @@ mod tests {
                 })
             });
             let output = convert_decoded_format(input, target);
-            assert!(Arc::ptr_eq(output.origin().icc.as_ref().unwrap(), &profile));
+            assert!(Arc::ptr_eq(
+                output.origin().icc().as_ref().unwrap(),
+                &profile
+            ));
             let rows = output.as_view();
             if preferred == GifOutput::Bgra {
                 assert_eq!(output.format(), &PixelFormat::BGRA8_SRGB);
@@ -2232,7 +2235,7 @@ mod tests {
         assert_eq!(view.format(), &PixelFormat::BGRA8_SRGB);
         assert_eq!(view.row(0), &[33, 22, 11, 255]);
         assert!(Arc::ptr_eq(
-            view.origin().unwrap().icc.as_ref().unwrap(),
+            view.origin().unwrap().icc().as_ref().unwrap(),
             &profile
         ));
         let frame = AnimationFrame::with_duration(view, FrameDuration::from_millis(20), 0);
@@ -2910,7 +2913,7 @@ mod tests {
                     preferred
                 };
                 let spec = format.format();
-                let bpp = spec.layout.bytes_per_pixel();
+                let bpp = spec.layout().bytes_per_pixel();
                 let expected_row: Vec<u8> = rgba
                     .into_iter()
                     .flat_map(|[r, g, b, a]| {

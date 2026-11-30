@@ -110,7 +110,7 @@ impl DecodeRowSink for Rows {
         strip: zencodec::decode::RowStrip,
         pixel_format: PixelFormat,
     ) -> Result<PixelViewMut<'_>, zencodec::decode::SinkError> {
-        let stride = strip.width as usize * pixel_format.layout.bytes_per_pixel();
+        let stride = strip.width as usize * pixel_format.layout().bytes_per_pixel();
         self.buf.resize(strip.height as usize * stride, 0);
         self.rows += strip.height;
         Ok(PixelViewMut::new_with_format_cow(

@@ -58,12 +58,12 @@ mod encode_checks {
         use zencodec::decode::AnimationFrameDecoder as _;
         use zencodec::encode::AnimationFrameEncoder as _;
         use zencodec::{CodecErrorExt, UnsupportedOperation, animation::FrameDuration};
-        use zenpixels::{PixelFormat, PixelView, Primaries};
+        use zenpixels::{PixelFormat, PixelView};
 
         let spec = PixelFormat::RGBA8_SRGB;
         let pixels = [11, 22, 33, 255];
         let srgb = PixelView::from_bytes(&pixels, 1, 1, &zenpixels::formats::RGBA8_SRGB).unwrap();
-        let p3_spec = PixelFormat::RGBA8_SRGB.with_primaries(Primaries::DisplayP3);
+        let p3_spec = PixelFormat::RGBA8_DISPLAY_P3;
         let p3 = PixelView::from_bytes(&pixels, 1, 1, &p3_spec).unwrap();
         let bgra = PixelView::from_bytes(&[33, 22, 11, 255], 1, 1, &zenpixels::formats::BGRA8_SRGB)
             .unwrap();
