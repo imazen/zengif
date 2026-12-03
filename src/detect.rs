@@ -162,7 +162,7 @@ impl std::error::Error for ProbeError {}
 /// Scans the GIF block structure to extract animation properties, palette
 /// usage, and transparency info. No LZW decompression is performed.
 ///
-/// This wrapper enforces a built-in [`PROBE_HARD_FRAME_CAP`] (1 M frames)
+/// This wrapper enforces a built-in `PROBE_HARD_FRAME_CAP` (1 M frames)
 /// and an iteration ceiling proportional to `data.len()`, so it cannot be
 /// made to spend unbounded CPU on a hostile body of trivial Image Descriptors.
 /// It does not support cancellation; use [`probe_with_limits`] if you need
@@ -176,7 +176,7 @@ pub fn probe(data: &[u8]) -> Result<GifProbe, ProbeError> {
 /// Like [`probe()`] but additionally:
 ///
 /// - Rejects with [`ProbeError::TooManyFrames`] once `limits.max_frame_count`
-///   (or the built-in [`PROBE_HARD_FRAME_CAP`], whichever is smaller) is hit.
+///   (or the built-in `PROBE_HARD_FRAME_CAP`, whichever is smaller) is hit.
 /// - Polls `stop` periodically and returns [`ProbeError::Cancelled`] if asked.
 /// - Always bounds total work at `O(data.len())` regardless of the supplied
 ///   limits, so callers cannot accidentally disable the DoS protection by
@@ -550,7 +550,7 @@ impl GifProbe {
 }
 
 #[cfg(feature = "std")]
-impl zencodec::SourceEncodingDetails for GifProbe {
+impl zencodec::decode::SourceEncodingDetails for GifProbe {
     fn source_generic_quality(&self) -> Option<f32> {
         None
     }
@@ -565,16 +565,16 @@ impl zencodec::SourceEncodingDetails for GifProbe {
 /// dyn-erased or type-erased boundary has no way to route on category — it has
 /// to downcast to the concrete `ProbeError` (or lose the information entirely).
 #[cfg(feature = "std")]
-impl zencodec::CategorizedError for ProbeError {
+impl zencodec::errors::CategorizedError for ProbeError {
     fn codec_name(&self) -> Option<&'static str> {
         Some("zengif")
     }
 
     fn category(&self) -> zencodec::ErrorCategory {
         use zencodec::ErrorCategory as C;
-        use zencodec::ImageError as Img;
-        use zencodec::LimitKind as L;
-        use zencodec::ResourceError as Res;
+        use zencodec::errors::ImageError as Img;
+        use zencodec::errors::LimitKind as L;
+        use zencodec::errors::ResourceError as Res;
         match self {
             // Too short to even hold a GIF header — reads as an incomplete
             // prefix (truncation) rather than content that is definitively
@@ -720,9 +720,9 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn probe_error_category_mapping() {
-        use zencodec::{
-            CategorizedError, ErrorCategory as C, ImageError as Img, LimitKind as L,
-            ResourceError as Res,
+        use zencodec::ErrorCategory as C;
+        use zencodec::errors::{
+            CategorizedError, ImageError as Img, LimitKind as L, ResourceError as Res,
         };
 
         assert_eq!(ProbeError::TooShort.codec_name(), Some("zengif"));

@@ -19,14 +19,14 @@
 //! signatures therefore take the caller's preference *and* the site default, and
 //! resolve them together.
 //!
-//! ## Why a local enum (not `zencodec::AllocPreference` directly)
+//! ## Why a local enum (not `zencodec::resources::AllocPreference` directly)
 //!
 //! zengif's decode path is `zencodec`-free (the `zencodec` feature is *not*
 //! default, and the direct [`decode_gif`](crate::decode_gif) API must build
 //! without it). Threading a `zencodec` type through the decode allocation sites
 //! would force a `zencodec` dependency onto that path. So we carry a small local
 //! [`AllocPref`] on [`Limits`](crate::limits::Limits) and map
-//! `zencodec::AllocPreference` → [`AllocPref`] only at the `zencodec` decode
+//! `zencodec::resources::AllocPreference` → [`AllocPref`] only at the `zencodec` decode
 //! boundary (see `codec.rs`). The 3-mode semantics are identical.
 
 #[cfg(not(feature = "std"))]
@@ -44,7 +44,7 @@ use crate::limits::Limits;
 use crate::stats::Stats;
 
 /// Per-site allocation-fallibility preference (zengif-local mirror of
-/// `zencodec::AllocPreference`).
+/// `zencodec::resources::AllocPreference`).
 ///
 /// Carried on [`Limits`](crate::limits::Limits) so it travels with the rest of
 /// the resource governance the decoder already threads to every allocation

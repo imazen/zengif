@@ -350,7 +350,7 @@ let config = EncoderConfig::new()
 When every opaque pixel of a frame is gray (`R == G == B` — document scans, plots, line
 art), the encoder takes an **automatic, byte-exact fast path**: it builds the exact 8-bit
 gray palette directly and skips the general histogram + k-means search. It engages only at
-lossless intent (`quality == 100` / `with_lossless(true)`), is content-detected with one
+lossless intent (`quality == 100` / `Fidelity::Lossless`), is content-detected with one
 early-exiting scan, and never costs bytes — color frames fall straight through to the
 configured quantizer. See the [grayscale rate/distortion analysis](https://github.com/imazen/zengif/blob/main/benchmarks/grayscale_rd_2026-06-13.md).
 

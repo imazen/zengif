@@ -82,7 +82,8 @@ fn corrupt_lzw_reports_malformed_lzw() {
 
 #[test]
 fn malformed_lzw_keeps_the_malformed_image_category() {
-    use zencodec::{CategorizedError, ErrorCategory, ImageError};
+    use zencodec::ErrorCategory;
+    use zencodec::errors::{CategorizedError, ImageError};
     assert_eq!(
         GifError::MalformedLzw { message: "x" }.category(),
         ErrorCategory::Image(ImageError::Malformed)
