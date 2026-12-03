@@ -24,7 +24,13 @@ fn rejected(pixels: PixelBuf, metadata: zencodec::Metadata) {
         .animation_frame_encoder()
         .unwrap();
     assert!(
-        animation.push_frame(pixels.as_view(), 10, None).is_err(),
+        animation
+            .push_frame(
+                pixels.as_view(),
+                zencodec::animation::FrameDuration::from_millis(10),
+                None
+            )
+            .is_err(),
         "animation accepted {:?}",
         pixels.format()
     );
@@ -33,7 +39,13 @@ fn rejected(pixels: PixelBuf, metadata: zencodec::Metadata) {
         PixelBuf::from_bytes(vec![127, 0, 255, 255], 1, 1, PixelFormat::RGBA8_SRGB).unwrap();
     // A separate frame can satisfy the job's declared color when a prior
     // frame conflicted with it.
-    animation.push_frame(valid.as_view(), 10, None).unwrap();
+    animation
+        .push_frame(
+            valid.as_view(),
+            zencodec::animation::FrameDuration::from_millis(10),
+            None,
+        )
+        .unwrap();
     animation.finish(None).unwrap();
 }
 #[test]
@@ -111,7 +123,7 @@ fn floats_must_be_declared_linear_sdr_and_finite() {
 fn required_icc_and_cicp_refuse_before_output_with_explicit_srgb_fallback() {
     use zencodec::decode::DecoderConfig as _;
     use zencodec::encode::DynEncoderConfig as _;
-    use zencodec::{CodecErrorExt, Metadata, MetadataFields, MetadataPolicy, UnsupportedOperation};
+    use zencodec::{CodecErrorExt, Metadata, MetadataPolicy, UnsupportedOperation};
     use zenpixels::PixelView;
 
     let profile = moxcms::ColorProfile::new_srgb().encode().unwrap();
@@ -150,7 +162,7 @@ fn required_icc_and_cicp_refuse_before_output_with_explicit_srgb_fallback() {
 
         // Discarding all requested file carriers admits the same job with
         // ordinary untagged sRGB output.
-        let discard = MetadataPolicy::Custom(MetadataFields::DISCARD_ALL);
+        let discard = MetadataPolicy::Custom(zencodec::advanced::MetadataFields::DISCARD_ALL);
         let still = cfg
             .clone()
             .job()
@@ -161,7 +173,13 @@ fn required_icc_and_cicp_refuse_before_output_with_explicit_srgb_fallback() {
         animation.try_set_metadata_policy(source, discard).unwrap();
         let mut animation = animation.into_animation_frame_encoder().unwrap();
         assert!(animation.pending_output().is_empty());
-        animation.push_frame(view.clone(), 70, None).unwrap();
+        animation
+            .push_frame(
+                view.clone(),
+                zencodec::animation::FrameDuration::from_millis(70),
+                None,
+            )
+            .unwrap();
         let animated = animation.finish(None).unwrap();
         for output in [still, animated] {
             let decoded = zengif::GifDecoderConfig::new()

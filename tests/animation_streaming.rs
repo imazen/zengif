@@ -62,7 +62,12 @@ fn encode(
     let mut seen = vec![a.pending_output().len()];
     for (i, f) in frames.iter().enumerate() {
         let s = PixelView::new(f, W, H, W as usize * 4, &zenpixels::formats::RGBA8_SRGB).unwrap();
-        a.push_frame(s, 40 + i as u32 * 10, None).unwrap();
+        a.push_frame(
+            s,
+            zencodec::animation::FrameDuration::from_millis(40 + i as u32 * 10),
+            None,
+        )
+        .unwrap();
         seen.push(out.len() + a.pending_output().len());
         let mut chunk = Vec::new();
         a.take_output(&mut chunk);
@@ -128,12 +133,34 @@ fn the_declaration_binds() {
     let job = || cfg.clone().job().animation_frame_encoder().unwrap();
     let mut a = job();
     a.begin(W, H, RGBA8, Some(2)).unwrap();
-    a.push_frame(slice(&fr[0]), 40, None).unwrap();
-    a.push_frame(slice(&fr[1]), 40, None).unwrap();
-    assert!(a.push_frame(slice(&fr[2]), 40, None).is_err());
+    a.push_frame(
+        slice(&fr[0]),
+        zencodec::animation::FrameDuration::from_millis(40),
+        None,
+    )
+    .unwrap();
+    a.push_frame(
+        slice(&fr[1]),
+        zencodec::animation::FrameDuration::from_millis(40),
+        None,
+    )
+    .unwrap();
+    assert!(
+        a.push_frame(
+            slice(&fr[2]),
+            zencodec::animation::FrameDuration::from_millis(40),
+            None
+        )
+        .is_err()
+    );
     let mut a = job();
     a.begin(W, H, RGBA8, Some(3)).unwrap();
-    a.push_frame(slice(&fr[0]), 40, None).unwrap();
+    a.push_frame(
+        slice(&fr[0]),
+        zencodec::animation::FrameDuration::from_millis(40),
+        None,
+    )
+    .unwrap();
     assert!(a.finish(None).is_err());
     let mut a = job();
     a.begin(W, H, RGBA8, None).unwrap();

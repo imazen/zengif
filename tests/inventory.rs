@@ -464,11 +464,11 @@ fn part_cap_is_a_resource_error() {
         .job()
         .inventory(&g)
         .expect_err("cap error");
-    use zencodec::CategorizedError;
+    use zencodec::errors::CategorizedError;
     assert_eq!(
         err.category(),
-        zencodec::ErrorCategory::Resource(zencodec::ResourceError::Limits(
-            zencodec::LimitKind::InventoryParts
+        zencodec::ErrorCategory::Resource(zencodec::errors::ResourceError::Limits(
+            zencodec::errors::LimitKind::InventoryParts
         ))
     );
 }

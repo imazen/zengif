@@ -79,7 +79,7 @@ impl DecodeRowSink for Rows {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        pixel_format: PixelFormat,
+        pixel_format: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, zencodec::decode::SinkError> {
         let stride = strip.width as usize * pixel_format.layout().bytes_per_pixel();
         self.buf.resize(strip.height as usize * stride, 0);
@@ -88,7 +88,7 @@ impl DecodeRowSink for Rows {
             strip.width,
             strip.height,
             stride,
-            zenpixels::FormatCow::from_owned(pixel_format),
+            zenpixels::FormatCow::from_owned(pixel_format.clone()),
         )
         .unwrap())
     }
@@ -189,9 +189,13 @@ fn encode_poll_census() {
     };
     let animate = |token, shared| -> Result<(), At<CodecError>> {
         let mut encoder = job(token, shared).animation_frame_encoder()?;
-        encoder.push_frame(frame.as_view(), 10, None)?;
+        encoder.push_frame(
+            frame.as_view(),
+            zencodec::animation::FrameDuration::from_millis(10),
+            None,
+        )?;
         encoder.push_frame_exact(frame.as_view(), FrameDuration::new(2, 100).unwrap(), None)?;
-        encoder.push_frame_timed(frame.as_view(), FrameDuration::new(1, 30).unwrap(), None)?;
+        encoder.push_frame(frame.as_view(), FrameDuration::new(1, 30).unwrap(), None)?;
         encoder.finish(None).map(drop)
     };
     census(&[

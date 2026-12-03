@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### QUEUED BREAKING CHANGES
 
-- GIF's zencodec adapter uses zenpixels 0.5 `ImageSpec`, `PixelView` and `PixelBuf`.
+- GIF's zencodec adapter uses zenpixels 0.5 `PixelFormat`, `PixelView` and `PixelBuf`.
   RGB/gray color must be declared in the active spec. ICC source provenance lives
   on the owner, and retained file metadata is still submitted through the encode job.
 
@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pin the unpublished zenpixels and zencodec integration cohort in the package
   and fuzz manifests.
 
-- Upgrade `archmage` dev-dependency to `0.9.33` and advance the `zenquant` git pin to `54da0ca5` (`archmage`/`magetypes` `0.9.33`). Retain existing `zenpixels` (`789d69db`) and `zencodec` (`e59b3803`) pins because newer `zenpixels` revisions require the coordinated `PixelStorage` / `zencodec` migration.
+- Upgrade `archmage` dev-dependency to `0.9.33` and advance the `zenquant` git pin to `54da0ca5` (`archmage`/`magetypes` `0.9.33`).
 
 - Update dependency floors (`enough` 0.4.5, `almost-enough` 0.4.5, `garb` 0.2.8, `linear-srgb` 0.6.12, `bytemuck` 1.25.2, `imgref` 1.12.3, `rgb` 0.8.53, `thiserror` 2.0.21, `zenbench` 0.1.11, `zenutils-apidoc` 0.1.1) and advance the `zenquant` git pin to `1d82c772`.
 

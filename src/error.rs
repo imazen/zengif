@@ -302,7 +302,7 @@ pub enum GifError {
     /// Operation was cancelled via a [`enough::Stop`] token.
     ///
     /// Carries the [`enough::StopReason`] so callers (and the
-    /// [`CategorizedError`](zencodec::CategorizedError) mapping below) can
+    /// [`CategorizedError`](zencodec::errors::CategorizedError) mapping below) can
     /// distinguish an explicit cancellation from a timeout instead of
     /// collapsing both into one undifferentiated "cancelled" state.
     #[error("operation cancelled: {0}")]
@@ -461,20 +461,20 @@ impl From<zencodec::UnsupportedOperation> for GifError {
 // one coarse `ErrorCategory` so consumers can route on the category (HTTP
 // status, retry policy, logging) without naming this enum.
 #[cfg(feature = "std")]
-impl zencodec::CategorizedError for GifError {
+impl zencodec::errors::CategorizedError for GifError {
     fn codec_name(&self) -> Option<&'static str> {
         Some("zengif")
     }
 
     fn category(&self) -> zencodec::ErrorCategory {
         use zencodec::ErrorCategory as C;
-        use zencodec::ImageError as Img;
-        use zencodec::InternalKind as Int;
-        use zencodec::InvalidKind as Inv;
-        use zencodec::LimitKind as L;
-        use zencodec::RequestError as Req;
-        use zencodec::ResourceError as Res;
-        use zencodec::UnsupportedImageKind as UImg;
+        use zencodec::errors::ImageError as Img;
+        use zencodec::errors::InternalKind as Int;
+        use zencodec::errors::InvalidKind as Inv;
+        use zencodec::errors::LimitKind as L;
+        use zencodec::errors::RequestError as Req;
+        use zencodec::errors::ResourceError as Res;
+        use zencodec::errors::UnsupportedImageKind as UImg;
         match self {
             // === Malformed / corrupt bitstream content ===
             GifError::InvalidHeader
@@ -563,7 +563,7 @@ impl zencodec::CategorizedError for GifError {
                 std::io::ErrorKind::UnexpectedEof => C::Image(Img::UnexpectedEof),
                 _ => C::Io((*kind).into()),
             },
-            GifError::SinkWrite { .. } => C::Io(zencodec::CodecIoKind::opaque()),
+            GifError::SinkWrite { .. } => C::Io(zencodec::errors::CodecIoKind::opaque()),
 
             // === Cancellation ===
             // `Stopped` carries the `StopReason` itself now, so an explicit
@@ -654,9 +654,10 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn error_category_mapping() {
-        use zencodec::{
-            CategorizedError, ErrorCategory as C, ImageError as Img, InternalKind as Int,
-            InvalidKind as Inv, LimitKind as L, RequestError as Req, ResourceError as Res,
+        use zencodec::ErrorCategory as C;
+        use zencodec::errors::{
+            CategorizedError, ImageError as Img, InternalKind as Int, InvalidKind as Inv,
+            LimitKind as L, RequestError as Req, ResourceError as Res,
         };
 
         assert_eq!(GifError::InvalidHeader.codec_name(), Some("zengif"));
@@ -688,7 +689,9 @@ mod tests {
         // Unhandled format/version.
         assert_eq!(
             GifError::UnsupportedVersion { version: *b"GIF" }.category(),
-            C::Image(Img::Unsupported(zencodec::UnsupportedImageKind::Type))
+            C::Image(Img::Unsupported(
+                zencodec::errors::UnsupportedImageKind::Type
+            ))
         );
 
         // Caller-invocation fault: wrong-geometry pixel buffer handed to the
@@ -810,7 +813,7 @@ mod tests {
                 message: "x".into()
             }
             .category(),
-            C::Io(zencodec::CodecIoKind::opaque())
+            C::Io(zencodec::errors::CodecIoKind::opaque())
         );
         assert_eq!(
             GifError::InvalidEncoderState { message: "x" }.category(),
@@ -851,9 +854,9 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn gif_decoding_error_conversion_distinguishes_causes() {
-        use zencodec::{
-            CategorizedError, ErrorCategory as C, ImageError as Img, LimitKind as L,
-            ResourceError as Res,
+        use zencodec::ErrorCategory as C;
+        use zencodec::errors::{
+            CategorizedError, ImageError as Img, LimitKind as L, ResourceError as Res,
         };
 
         let end_code: GifError = gif::DecodingError::EndCodeNotFound.into();

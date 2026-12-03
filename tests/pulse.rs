@@ -108,7 +108,7 @@ impl DecodeRowSink for Rows {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        pixel_format: PixelFormat,
+        pixel_format: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, zencodec::decode::SinkError> {
         let stride = strip.width as usize * pixel_format.layout().bytes_per_pixel();
         self.buf.resize(strip.height as usize * stride, 0);
@@ -118,7 +118,7 @@ impl DecodeRowSink for Rows {
             strip.width,
             strip.height,
             stride,
-            zenpixels::FormatCow::from_owned(pixel_format),
+            zenpixels::FormatCow::from_owned(pixel_format.clone()),
         )
         .unwrap())
     }
@@ -189,9 +189,13 @@ fn a_job_pulse_reaches_both_encoders() {
     };
     let animate = |pulse, shared| -> Result<(), At<CodecError>> {
         let mut encoder = job(pulse, shared).animation_frame_encoder()?;
-        encoder.push_frame(frame.as_view(), 10, None)?;
+        encoder.push_frame(
+            frame.as_view(),
+            zencodec::animation::FrameDuration::from_millis(10),
+            None,
+        )?;
         encoder.push_frame_exact(frame.as_view(), FrameDuration::new(2, 100).unwrap(), None)?;
-        encoder.push_frame_timed(frame.as_view(), FrameDuration::new(1, 30).unwrap(), None)?;
+        encoder.push_frame(frame.as_view(), FrameDuration::new(1, 30).unwrap(), None)?;
         encoder.finish(None).map(drop)
     };
     check_job_pulse(&[
@@ -216,17 +220,30 @@ fn a_call_pulse_stops_each_animation_call() {
     };
     let pixels = frame.as_view();
     let duration = FrameDuration::new(2, 100).unwrap();
-    assert_timed_out("push_frame", encoder().push_frame(pixels, 20, stopped));
+    assert_timed_out(
+        "push_frame",
+        encoder().push_frame(
+            pixels,
+            zencodec::animation::FrameDuration::from_millis(20),
+            stopped,
+        ),
+    );
     assert_timed_out(
         "push_frame_exact",
         encoder().push_frame_exact(frame.as_view(), duration, stopped),
     );
     assert_timed_out(
         "push_frame_timed",
-        encoder().push_frame_timed(frame.as_view(), duration, stopped),
+        encoder().push_frame(frame.as_view(), duration, stopped),
     );
     let mut finishing = encoder();
-    finishing.push_frame(frame.as_view(), 20, None).unwrap();
+    finishing
+        .push_frame(
+            frame.as_view(),
+            zencodec::animation::FrameDuration::from_millis(20),
+            None,
+        )
+        .unwrap();
     assert_timed_out("finish", finishing.finish(stopped));
 
     let data = animation();
@@ -266,14 +283,10 @@ fn a_stopped_timed_push_keeps_the_timing_phase() {
             if stop_second && index == 1 {
                 assert_timed_out(
                     "timed push",
-                    encoder.push_frame_timed(frame.as_view(), third, Some(&expired)),
+                    encoder.push_frame(frame.as_view(), third, Some(&expired)),
                 );
             }
-            durations.push(
-                encoder
-                    .push_frame_timed(frame.as_view(), third, None)
-                    .unwrap(),
-            );
+            durations.push(encoder.push_frame(frame.as_view(), third, None).unwrap());
         }
         (durations, encoder.finish(None).unwrap().data().to_vec())
     };
@@ -307,7 +320,14 @@ fn stop_only_pulse_cancels_concrete_and_dyn_jobs() {
             .and_then(|encoder| encoder.encode(frame.as_view())),
     );
     let mut encoder = encode().animation_frame_encoder().unwrap();
-    assert_timed_out("push_frame", encoder.push_frame(frame.as_view(), 20, None));
+    assert_timed_out(
+        "push_frame",
+        encoder.push_frame(
+            frame.as_view(),
+            zencodec::animation::FrameDuration::from_millis(20),
+            None,
+        ),
+    );
 
     let config = GifDecoderConfig::new();
     let dynamic: &dyn DynDecoderConfig = &config;

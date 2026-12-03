@@ -15,9 +15,8 @@ use alloc::borrow::Cow;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use zencodec::OwnedAnimationFrame;
 use zencodec::animation::FrameDuration;
-use zencodec::decode::{AnimationFrame, DecodeOutput, OutputInfo, SinkError};
+use zencodec::decode::{AnimationFrame, DecodeOutput, OutputInfo, OwnedAnimationFrame, SinkError};
 use zencodec::encode::EncodeOutput;
 use zencodec::{CodecError, ImageFormat, ImageInfo, ImageSequence, Metadata, ResourceLimits};
 use zenpixels::{ChannelOrder, ColorSpace, PixelBuf, PixelFormat, PixelView, SampleType};
@@ -64,15 +63,17 @@ fn wrap_sink(e: SinkError) -> At<CodecError> {
 }
 
 /// Build a zengif [`Limits`] from a [`ResourceLimits`], starting from zengif defaults.
-/// Map a [`zencodec::AllocPreference`] onto zengif's local
+/// Map a [`zencodec::resources::AllocPreference`] onto zengif's local
 /// [`AllocPref`](crate::alloc_util::AllocPref). zengif's decode path is
 /// `zencodec`-free, so the policy is carried as a local enum and translated
 /// only here, at the `zencodec` boundary.
-fn alloc_pref_from_zencodec(pref: zencodec::AllocPreference) -> crate::alloc_util::AllocPref {
+fn alloc_pref_from_zencodec(
+    pref: zencodec::resources::AllocPreference,
+) -> crate::alloc_util::AllocPref {
     use crate::alloc_util::AllocPref;
     match pref {
-        zencodec::AllocPreference::Fallible => AllocPref::Fallible,
-        zencodec::AllocPreference::Infallible => AllocPref::Infallible,
+        zencodec::resources::AllocPreference::Fallible => AllocPref::Fallible,
+        zencodec::resources::AllocPreference::Infallible => AllocPref::Infallible,
         // CodecDefault + any future #[non_exhaustive] variant → keep each
         // site's own default.
         _ => AllocPref::CodecDefault,
@@ -107,15 +108,15 @@ fn validate_gif_output_color(
     if let Some(cicp) = metadata.and_then(|meta| meta.cicp) {
         source = source
             .with_cicp(cicp)
-            .with_color_authority(zencodec::ColorAuthority::Cicp);
+            .with_color_authority(zencodec::decode::ColorAuthority::Cicp);
     }
 
-    zencodec::resolve_color_emit(&source, &ColorSpace::SRGB, &GIF_ENCODE_CAPS, color_policy)
+    zencodec::color::resolve_color_emit(&source, &ColorSpace::SRGB, &GIF_ENCODE_CAPS, color_policy)
         .map(|_| ())
         .map_err(|error| {
             at!(CodecError::from_parts(
                 Some("zengif"),
-                zencodec::ErrorCategory::Request(zencodec::RequestError::Unsupported(
+                zencodec::ErrorCategory::Request(zencodec::errors::RequestError::Unsupported(
                     zencodec::UnsupportedOperation::PixelFormat,
                 )),
                 Box::new(error),
@@ -466,22 +467,7 @@ impl Default for GifEncoderConfig {
     }
 }
 
-impl zencodec::encode::EncoderConfig for GifEncoderConfig {
-    type Error = At<CodecError>;
-    type Job = GifEncodeJob;
-
-    fn format() -> ImageFormat {
-        ImageFormat::Gif
-    }
-
-    fn supported_pixel_formats() -> &'static [PixelFormat] {
-        ENCODE_DESCRIPTORS
-    }
-
-    fn capabilities() -> &'static zencodec::encode::EncodeCapabilities {
-        &GIF_ENCODE_CAPS
-    }
-
+impl GifEncoderConfig {
     fn with_generic_quality(mut self, quality: f32) -> Self {
         self.quality = Some(quality.clamp(0.0, 100.0));
         self = self.with_quality(quality);
@@ -515,6 +501,23 @@ impl zencodec::encode::EncoderConfig for GifEncoderConfig {
 
     fn is_lossless(&self) -> Option<bool> {
         self.lossless
+    }
+}
+
+impl zencodec::encode::EncoderConfig for GifEncoderConfig {
+    type Error = At<CodecError>;
+    type Job = GifEncodeJob;
+
+    fn format() -> ImageFormat {
+        ImageFormat::Gif
+    }
+
+    fn supported_pixel_formats() -> &'static [PixelFormat] {
+        ENCODE_DESCRIPTORS
+    }
+
+    fn capabilities() -> &'static zencodec::encode::EncodeCapabilities {
+        &GIF_ENCODE_CAPS
     }
 
     /// Honor a [`Fidelity`](zencodec::encode::Fidelity) target as natively as
@@ -623,6 +626,7 @@ pub struct GifEncodeJob {
 impl zencodec::encode::EncodeJob for GifEncodeJob {
     type Error = At<CodecError>;
     type Enc = GifEncoder;
+    type RowEnc = zencodec::encode::Unsupported<Self::Error>;
     type AnimationFrameEnc = GifAnimationFrameEncoder;
 
     fn with_pulse(mut self, pulse: zencodec::SharedPulse) -> Self {
@@ -692,6 +696,13 @@ impl zencodec::encode::EncodeJob for GifEncodeJob {
             limits: self.limits,
             metadata: self.metadata,
         })
+    }
+
+    fn row_encoder(
+        self,
+        _declaration: &zencodec::encode::EncodeDeclaration,
+    ) -> Result<Self::RowEnc, Self::Error> {
+        Err(GifError::from(zencodec::UnsupportedOperation::RowLevelEncode).into())
     }
 
     fn animation_frame_encoder(self) -> Result<GifAnimationFrameEncoder, At<CodecError>> {
@@ -969,7 +980,7 @@ pub struct GifAnimationFrameEncoder {
     declared_frames: Option<u32>,
     /// Frames pushed.
     pushed: u32,
-    /// Rounding phase for [`push_frame_timed`](zencodec::encode::AnimationFrameEncoder::push_frame_timed).
+    /// Rounding phase for [`push_frame`](zencodec::encode::AnimationFrameEncoder::push_frame).
     timing: zencodec::animation::TimingQuantizer,
 }
 
@@ -1015,19 +1026,6 @@ impl zencodec::encode::AnimationFrameEncoder for GifAnimationFrameEncoder {
         GifError::from(op).into()
     }
 
-    fn push_frame(
-        &mut self,
-        pixels: PixelView<'_>,
-        duration_ms: u32,
-        pulse: Option<&dyn zencodec::Pulse>,
-    ) -> Result<(), At<CodecError>> {
-        // GIF uses centiseconds — round to nearest, minimum 1cs (10ms)
-        // This is the legacy quantizing API. Do not overflow or wrap the wire field.
-        let delay_cs = u16::try_from(((u64::from(duration_ms) + 5) / 10).max(1))
-            .map_err(|_| Self::reject(zencodec::UnsupportedOperation::AnimationTiming))?;
-        self.push_frame_centiseconds(pixels, delay_cs, pulse)
-    }
-
     fn push_frame_exact(
         &mut self,
         pixels: PixelView<'_>,
@@ -1045,7 +1043,7 @@ impl zencodec::encode::AnimationFrameEncoder for GifAnimationFrameEncoder {
     /// Rounds cumulative frame endpoints to GIF's centisecond clock, so
     /// fractional durations (1/30 s) do not drift. The rounding phase
     /// advances only when the frame is accepted.
-    fn push_frame_timed(
+    fn push_frame(
         &mut self,
         pixels: PixelView<'_>,
         duration: zencodec::animation::FrameDuration,
@@ -1557,7 +1555,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
                 .into())
             }
             Err(WalkError::Parts(error)) => {
-                use zencodec::CategorizedError;
+                use zencodec::errors::CategorizedError;
                 Err(
                     CodecError::from_parts(Some("zengif"), error.category(), Box::new(error))
                         .into(),
@@ -1600,13 +1598,8 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         })
     }
 
-    fn push_decoder(
-        self,
-        data: Cow<'a, [u8]>,
-        sink: &mut dyn zencodec::decode::DecodeRowSink,
-        preferred: &[PixelFormat],
-    ) -> Result<OutputInfo, Self::Error> {
-        zencodec::helpers::copy_decode_to_sink(self, data, sink, preferred, wrap_sink)
+    fn wrap_sink_error(error: SinkError) -> Self::Error {
+        wrap_sink(error)
     }
 
     fn streaming_decoder(
@@ -1860,7 +1853,7 @@ impl zencodec::decode::Decode for GifDecoder<'_> {
             .ok_or(GifError::UnexpectedEof)?;
 
         let format = self.preferences.for_canvas(&frame.pixels);
-        let buf = PixelBuf::from_pod_bytes_unchecked(
+        let buf = PixelBuf::from_pod_bytes(
             frame.pixels,
             metadata.width as u32,
             metadata.height as u32,
@@ -2059,7 +2052,7 @@ impl zencodec::decode::AnimationFrameDecoder for GifAnimationFrameDecoder {
                 .into());
             }
             copy.extend_from_slice(src);
-            PixelBuf::from_pod_bytes_unchecked(copy, width, height, spec)
+            PixelBuf::from_pod_bytes(copy, width, height, spec)
         } else {
             if let Err(err) = self.convert_canvas(format) {
                 self.failed = true;
@@ -2161,28 +2154,28 @@ mod tests {
         assert!(
             config()
                 .job()
-                .with_unfiltered_metadata(metadata.filtered(&policy))
+                .with_unfiltered_metadata(zenmeta::metadata::filter(&metadata, &policy))
                 .encoder()
                 .is_err()
         );
         assert!(
             config()
                 .job()
-                .with_unfiltered_metadata(metadata.filtered(&policy))
+                .with_unfiltered_metadata(zenmeta::metadata::filter(&metadata, &policy))
                 .animation_frame_encoder()
                 .is_err()
         );
         assert!(
             config()
                 .job()
-                .with_unfiltered_metadata(Metadata::none().filtered(&policy))
+                .with_unfiltered_metadata(zenmeta::metadata::filter(&Metadata::none(), &policy))
                 .encoder()
                 .is_ok()
         );
         assert!(
             config()
                 .job()
-                .with_unfiltered_metadata(Metadata::none().filtered(&policy))
+                .with_unfiltered_metadata(zenmeta::metadata::filter(&Metadata::none(), &policy))
                 .animation_frame_encoder()
                 .is_ok()
         );
@@ -2200,7 +2193,7 @@ mod tests {
             assert_eq!(
                 GifEncoderConfig::new()
                     .job()
-                    .with_unfiltered_metadata(metadata.filtered(&policy))
+                    .with_unfiltered_metadata(zenmeta::metadata::filter(&metadata, &policy))
                     .encoder()
                     .is_ok(),
                 accepted
@@ -2208,7 +2201,7 @@ mod tests {
             assert_eq!(
                 GifEncoderConfig::new()
                     .job()
-                    .with_unfiltered_metadata(metadata.filtered(&policy))
+                    .with_unfiltered_metadata(zenmeta::metadata::filter(&metadata, &policy))
                     .animation_frame_encoder()
                     .is_ok(),
                 accepted
@@ -2246,15 +2239,16 @@ mod tests {
 
     #[test]
     fn color_planner_refuses_linear_output_without_a_gif_carrier() {
-        use zencodec::{Cicp, ColorEmitError, ColorEmitPolicy, IccDisposition, SourceColor};
+        use zencodec::color::{ColorEmitError, IccDisposition};
+        use zencodec::{Cicp, ColorEmitPolicy, SourceColor};
 
         assert!(!GIF_ENCODE_CAPS.icc());
         assert!(!GIF_ENCODE_CAPS.cicp());
         let source = SourceColor::default()
             .with_cicp(Cicp::new(1, 8, 0, true))
-            .with_color_authority(zencodec::ColorAuthority::Cicp);
+            .with_color_authority(zencodec::decode::ColorAuthority::Cicp);
         assert_eq!(
-            zencodec::resolve_color_emit(
+            zencodec::color::resolve_color_emit(
                 &source,
                 &ColorSpace::LINEAR_SRGB,
                 &GIF_ENCODE_CAPS,
@@ -2262,7 +2256,7 @@ mod tests {
             ),
             Err(ColorEmitError::Unrepresentable),
         );
-        let plan = zencodec::resolve_color_emit(
+        let plan = zencodec::color::resolve_color_emit(
             &source,
             &ColorSpace::SRGB,
             &GIF_ENCODE_CAPS,
@@ -2314,7 +2308,8 @@ mod tests {
     #[test]
     fn envelope_category_survives_dyn_erasure() {
         use zencodec::decode::DynDecoderConfig;
-        use zencodec::{CodecError, CodecErrorExt, ErrorCategory, ImageError};
+        use zencodec::errors::ImageError;
+        use zencodec::{CodecError, CodecErrorExt, ErrorCategory};
 
         let cfg = GifDecoderConfig::new();
         let dyn_cfg: &dyn DynDecoderConfig = &cfg;
@@ -2828,8 +2823,18 @@ mod tests {
             .animation_frame_encoder()
             .unwrap();
 
-        enc.push_frame(buf1.as_view(), 100, None).unwrap();
-        enc.push_frame(buf2.as_view(), 100, None).unwrap();
+        enc.push_frame(
+            buf1.as_view(),
+            zencodec::animation::FrameDuration::from_millis(100),
+            None,
+        )
+        .unwrap();
+        enc.push_frame(
+            buf2.as_view(),
+            zencodec::animation::FrameDuration::from_millis(100),
+            None,
+        )
+        .unwrap();
         let output = enc.finish(None).unwrap();
         assert!(!output.is_empty());
 
@@ -3292,8 +3297,9 @@ mod tests {
     /// byte-identical pixels to the default (`CodecDefault`) decode.
     #[test]
     fn fallible_alloc_decode_matches_default() {
+        use zencodec::ResourceLimits;
         use zencodec::decode::{Decode as _, DecodeJob as _};
-        use zencodec::{AllocPreference, ResourceLimits};
+        use zencodec::resources::AllocPreference;
 
         // Decode `encoded` under the given AllocPreference and return the raw
         // decoded bytes (format-agnostic).
@@ -3356,11 +3362,11 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            enc_job.try_set_policy(EncodePolicy::strip_all()),
+            enc_job.try_set_policy(EncodePolicy::none().with_strict(true)),
             Err(UnsupportedOperation::EncodePolicy)
         );
         assert_eq!(
-            enc_job.try_set_policy(EncodePolicy::preserve_all()),
+            enc_job.try_set_policy(EncodePolicy::none().with_strict(false)),
             Err(UnsupportedOperation::EncodePolicy)
         );
         assert_eq!(
