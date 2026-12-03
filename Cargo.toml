@@ -79,7 +79,7 @@ zenmeta = { version = "0.1.0", default-features = false, optional = true }
 # Node definitions (optional)
 # zennode = { path = "../zennode/zennode", optional = true, default-features = false, features = ["derive"] }
 zenpixels = { version = ">=0.5.0, <0.6.0", default-features = false }
-linear-srgb = { version = "0.6.12", optional = true }
+linear-srgb = { version = "=0.6.13", optional = true }
 garb = { version = "0.2.8", default-features = false, optional = true }
 
 # Color quantization backends (optional)
