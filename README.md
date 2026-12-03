@@ -1,4 +1,21 @@
-# zengif [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zengif/ci.yml?style=flat-square&label=CI)](https://github.com/imazen/zengif/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zengif?style=flat-square)](https://crates.io/crates/zengif) [![lib.rs](https://img.shields.io/crates/v/zengif?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/zengif) [![docs.rs](https://img.shields.io/docsrs/zengif?style=flat-square)](https://docs.rs/zengif) [![license](https://img.shields.io/crates/l/zengif?style=flat-square)](#license) [![MSRV](https://img.shields.io/badge/MSRV-1.93-blue?style=flat-square)](https://doc.rust-lang.org/cargo/reference/manifest.html#the-rust-version-field) [![codecov](https://img.shields.io/codecov/c/github/imazen/zengif?style=flat-square)](https://codecov.io/gh/imazen/zengif)
+# <img src="https://raw.githubusercontent.com/imazen/zengif/main/assets/icon.svg" width="32" height="32" align="absmiddle" alt=""> zengif
+
+<!-- crates.io:skip-start -->
+[![CI](https://img.shields.io/github/actions/workflow/status/imazen/zengif/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/imazen/zengif/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/zengif?style=flat-square)](https://crates.io/crates/zengif)
+[![docs.rs](https://img.shields.io/docsrs/zengif/latest?style=flat-square)](https://docs.rs/zengif/latest/zengif/)
+[![MSRV](https://img.shields.io/badge/MSRV-1.93-52525b?style=flat-square)](https://github.com/imazen/zengif/blob/main/Cargo.toml)
+[![fuzzing](https://img.shields.io/badge/fuzzing-continuous-0f766e?style=flat-square)](#license--support)
+[![codecov](https://img.shields.io/codecov/c/github/imazen/zengif/main?style=flat-square)](https://codecov.io/gh/imazen/zengif)
+<!-- crates.io:skip-end -->
+
+<a href="#license--support">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://www.imazen.io/badges/zengif-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://www.imazen.io/badges/zengif-light.svg">
+    <img alt="Imazen-Supported zengif spec plate" src="https://www.imazen.io/badges/zengif.svg">
+  </picture>
+</a>
 
 zengif is a GIF codec built for servers: zero-trust decoding of untrusted uploads, bounded and tracked memory, cooperative cancellation, frame-by-frame streaming, and complete animation support (every disposal method, transparency, timing, and loop count). Pure Rust, `#![forbid(unsafe_code)]`, `no_std`-compatible (core types without `std`), built on the well-maintained [`gif`](https://crates.io/crates/gif) crate.
 
@@ -412,7 +429,10 @@ cargo bench --bench decode_bench   # decode-focused groups
 
 Developed with Claude (Anthropic). Not all code has been manually reviewed. Review critical paths before production use.
 
-## License
+## License & Support
+**Imazen-Supported:** Tier 1 — Core Production · **API (Semver):** Evolving
+
+Sustainably maintained by [Imazen](https://www.imazen.io). Our business, for the last 15 years, has been entirely focused on providing reliable OSS libraries, tools, and imaging servers to developers. Need our dual-licensed `zen*` codecs or imaging servers in closed-source or SaaS projects? One [All Products Pack](https://www.imazen.io/pricing) commercial-permissive license covers all of them (starting at $1 for qualifying startups/OSS).
 
 zengif itself is **MIT OR Apache-2.0**, at your option.
 
@@ -428,28 +448,20 @@ zengif = { version = "0.7", default-features = false, features = ["std", "quante
 - Apache License 2.0 — [LICENSE-APACHE](https://github.com/imazen/zengif/blob/main/LICENSE-APACHE)
 - MIT License — [LICENSE-MIT](https://github.com/imazen/zengif/blob/main/LICENSE-MIT)
 
-## Image tech I maintain
+## Part of the Imazen Ecosystem
 
 | | |
 |:--|:--|
-| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · **zengif** · [zenavif] · [zenjxl] · [zenjxl-decoder] · [jxl-encoder] · [zenbitmaps] · [heic] · [zentiff] · [zenpdf] · [zensvg] · [zenjp2] · [zenraw] · [ultrahdr] |
-| Codec internals | [zenrav1e] · [rav1d-safe] · [zenravif] · [zenavif-parse] · [zenavif-serialize] |
-| Compression | [zenflate] · [zenzop] · [zenzstd] |
-| Processing | [zenresize] · [zenquant] · [zenblend] · [zenfilters] · [zensally] · [zentone] |
-| Pixels & color | [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] · [zenyuv] |
-| Pipeline & framework | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zentract] |
-| Metrics | [zensim] · [fast-ssim2] · [butteraugli] · [zenmetrics] · [resamplescope-rs] |
-| Pickers & ML | [zenanalyze] · [zenpredict] · [zenpicker] · [zenanalyze-api] |
-| Test corpora | [codec-corpus] · [imazen-26] |
-| Products | [Imageflow] image engine ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) |
+| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · **zengif** · [zenavif] · [zenjxl] · [zenjxl-decoder] · [jxl-encoder] · [zenbitmaps] · [zentiff] · [ultrahdr] |
+| Internals & compression | [rav1d-safe] · [zenavif-parse] · [zenavif-serialize] · [zenav1-svt] · [zenflate] · [zenzstd] · [zenhash] |
+| Processing & color | [zenresize] · [zenquant] · [zenblend] · [zenfilters] · [zensally] · [zentone] · [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] · [zenyuv] · [lcms] |
+| Pipeline, metrics & ML | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zensim] · [zensim-regress] · [fast-ssim2] · [butteraugli] · [zenanalyze] · [zenpredict] · [zenpicker] · [zenanalyze-api] · [imazen-26] |
+| Rust foundations | [archmage] · [magetypes] · [magemath] · [enough] · [how-far] · [how-far-really] · [whereat] · [zenbench] · [winarm-cpufeatures] · [cargo-copter] · [cargo-read] |
+| Products & catalog | [Imageflow] ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) · [All 80+ crates & support tiers](https://www.imazen.io/open-source) · [All Products Pack](https://www.imazen.io/pricing) |
 
-<sub>¹ pure-Rust, `#![forbid(unsafe_code)]` codecs, as of 2026</sub>
+<sub>¹ 100% safe, pure-Rust codecs</sub>
 
-### General Rust awesomeness
-
-[zenbench] · [archmage] · [magetypes] · [enough] · [whereat] · [cargo-copter] · [zenutils]
-
-[Open source](https://www.imazen.io/open-source) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
+[Imazen Open Source](https://www.imazen.io/open-source) · [All Products Pack ($1+)](https://www.imazen.io/pricing) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
 
 [zenjpeg]: https://github.com/imazen/zenjpeg
 [zenpng]: https://github.com/imazen/zenpng
@@ -459,21 +471,15 @@ zengif = { version = "0.7", default-features = false, features = ["std", "quante
 [zenjxl-decoder]: https://github.com/imazen/zenjxl-decoder
 [jxl-encoder]: https://github.com/imazen/jxl-encoder
 [zenbitmaps]: https://github.com/imazen/zenbitmaps
-[heic]: https://github.com/imazen/heic
 [zentiff]: https://github.com/imazen/zenextras
-[zenpdf]: https://github.com/imazen/zenextras
-[zensvg]: https://github.com/imazen/zenextras
-[zenjp2]: https://github.com/imazen/zenextras
-[zenraw]: https://github.com/imazen/zenraw
 [ultrahdr]: https://github.com/imazen/ultrahdr
-[zenrav1e]: https://github.com/imazen/zenrav1e
 [rav1d-safe]: https://github.com/imazen/rav1d-safe
-[zenravif]: https://github.com/imazen/cavif-rs
 [zenavif-parse]: https://github.com/imazen/zenavif
 [zenavif-serialize]: https://github.com/imazen/zenavif
+[zenav1-svt]: https://github.com/imazen/zenav1-svt
 [zenflate]: https://github.com/imazen/zenflate
-[zenzop]: https://github.com/imazen/zenzop
 [zenzstd]: https://github.com/imazen/zenzstd
+[zenhash]: https://github.com/imazen/zenhash
 [zenresize]: https://github.com/imazen/zenresize
 [zenquant]: https://github.com/imazen/zenquant
 [zenblend]: https://github.com/imazen/zenblend
@@ -485,50 +491,36 @@ zengif = { version = "0.7", default-features = false, features = ["std", "quante
 [linear-srgb]: https://github.com/imazen/linear-srgb
 [garb]: https://github.com/imazen/garb
 [zenyuv]: https://github.com/imazen/zenjpeg
+[lcms]: https://github.com/imazen/lcms
 [zenpipe]: https://github.com/imazen/zenpipe
 [zencodec]: https://github.com/imazen/zencodec
 [zencodecs]: https://github.com/imazen/zenpipe
 [zenlayout]: https://github.com/imazen/zenpipe
 [zennode]: https://github.com/imazen/zennode
 [zenwasm]: https://github.com/imazen/zenwasm
-[zentract]: https://github.com/imazen/zentract
 [zensim]: https://github.com/imazen/zensim
+[zensim-regress]: https://github.com/imazen/zensim
 [fast-ssim2]: https://github.com/imazen/fast-ssim2
 [butteraugli]: https://github.com/imazen/butteraugli
-[zenmetrics]: https://github.com/imazen/zenmetrics
-[resamplescope-rs]: https://github.com/imazen/resamplescope-rs
 [zenanalyze]: https://github.com/imazen/zenanalyze
 [zenpredict]: https://github.com/imazen/zenanalyze
 [zenpicker]: https://github.com/imazen/zenanalyze
 [zenanalyze-api]: https://github.com/imazen/zenanalyze
-[codec-corpus]: https://github.com/imazen/codec-corpus
 [imazen-26]: https://github.com/imazen/imazen-26
-[zenbench]: https://github.com/imazen/zenbench
 [archmage]: https://github.com/imazen/archmage
 [magetypes]: https://github.com/imazen/archmage
+[magemath]: https://github.com/imazen/archmage
 [enough]: https://github.com/imazen/enough
+[how-far]: https://github.com/imazen/how-far
+[how-far-really]: https://github.com/imazen/how-far
 [whereat]: https://github.com/lilith/whereat
+[zenbench]: https://github.com/imazen/zenbench
+[winarm-cpufeatures]: https://github.com/imazen/winarm-cpufeatures
 [cargo-copter]: https://github.com/imazen/cargo-copter
-[zenutils]: https://github.com/imazen/zenutils
+[cargo-read]: https://github.com/imazen/cargo-read
 [Imageflow]: https://github.com/imazen/imageflow
 [Imageflow Server]: https://github.com/imazen/imageflow-dotnet-server
 [ImageResizer]: https://github.com/imazen/resizer
 [imageflow-dotnet]: https://github.com/imazen/imageflow-dotnet
 [imageflow-node]: https://github.com/imazen/imageflow-node
 [imageflow-go]: https://github.com/imazen/imageflow-go
-
-The native decoder accepts borrowed cancellation with `Decoder::new`, or an
-owned `Arc<dyn Stop>` with `Decoder::with_owned_stop`. The shared animation
-adapter retains its job token and polls it on compressed reads. GIF's buffered
-LZW work cannot be interrupted between reads. Per-call animation cancellation
-is checked around frame work and within the skip loop; a failed animation
-adapter cannot be reused.
-
-### GIF color input
-
-The zencodec adapter accepts straight sRGB U8 or linear BT.709 F32 in finite
-0..1, converting the latter to sRGB before quantization. Resolve ICC profiles,
-wide gamut, HDR, limited range, and premultiplied alpha before encoding. GIF
-can carry application extensions, but this adapter currently writes no ICC
-extension; dropping a profile cannot convert its pixels. Conflicting pixel
-ColorContext or source color metadata is rejected before admitting a frame.

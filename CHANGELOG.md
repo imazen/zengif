@@ -1,5 +1,7 @@
 # Changelog
 
+[![commits since latest release](https://img.shields.io/github/commits-since/imazen/zengif/latest?style=flat-square)](https://github.com/imazen/zengif/releases)
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
@@ -16,12 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the owner, and retained file metadata is still submitted through the encode job.
 
 - zencodec 0.2 (operation Pulse): the jobs implement `with_pulse`, and the animation methods take
-  `Option<&dyn zencodec::Pulse>` instead of `Option<&dyn Stop>`
-  (`0b4221c2`, `b3b9463d`).
+  `Option<&dyn zencodec::Pulse>` instead of `Option<&dyn Stop>`. zengif requires zencodec `>=0.2.0`
+  (`ade258d0`, `eecf2ce3`).
 
 ### Changed
 
-- Update the integration pins to zencodec 0.3 and the paired zenpixels 0.5
+- Update the integration pins to zencodec 0.2 and the paired zenpixels 0.5
   revision. Animation sink completions carry exact duration, frame index, and
   source presentation timestamp when available.
 - Honor ranked GIF decode preferences for each displayed frame. RGB output
@@ -50,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every encoder, decoder and native session made from them; a call's pulse combines with it as the
   call's stop did. Every operation polls exactly where it polled the stop token
   (`tests/pulse_census.rs`). `with_stop` and `set_stop` remain only as zencodec's deprecated adapters,
-  which wrap the token in a `StopOnly` pulse (`b3b9463d`).
+  which wrap the token in a `StopOnly` pulse (`eecf2ce3`).
 
 ### Added
 
@@ -98,7 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/pulse.rs`: a job's pulse reaches every decode operation (sink and streaming included) and both
   encoders; a call's pulse stops each animation call; a stopped timed push leaves the rounding phase and
   the file unchanged; the legacy setters still cancel. `tests/pulse_census.rs` (`just pulse-census`)
-  prints each operation's polls for comparing revisions (`9077c440`).
+  prints each operation's polls for comparing revisions (`94b8ab69`).
 
 - Shared testkit verifies rational-timing refusal without damaging legacy
   animation, policy admission and inventory boundaries with inventory on/off.
@@ -119,7 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   independent of structural inspection. Preserve typed unsupported and invariant
   failures and latch one-shot timeouts across the walker/probe boundary.
 - Native/i686 and ExifTool checks passed; the 0.7.3 API audit retains pre-existing
-  error-type and feature breaks (`ebb0d42d`). See [the report](docs/METADATA_INTEGRATION.md).
+  error-type and feature breaks (`6ed1e7cf`). See [the report](docs/METADATA_INTEGRATION.md).
 
 ### Fixed
 - Reject retained ICC, and CICP outside sRGB / linear BT.709, in still and
@@ -249,7 +251,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compositing canvas has been moved out and another frame is requested. Additive
   on a `#[non_exhaustive]` enum, so no consumer match breaks; it mirrors the
   existing `InvalidEncoderState` and maps to the same
-  `Request(Invalid(State))` category. (0f431ab)
+  `Request(Invalid(State))` category. (40fa5b1)
 
 ### Fixed
 
@@ -272,7 +274,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `next_frame_take_loop_does_not_panic`,
   `next_frame_after_take_is_typed_not_panic` and
   `with_next_frame_after_take_is_typed_not_panic` all fail as panics at
-  `screen.rs:323`, the blit's slice index. (0f431ab)
+  `screen.rs:323`, the blit's slice index. (40fa5b1)
 - **`max_file_size` was unenforced on the native decode paths.**
   `Limits::check_file_size` had exactly one caller — the zencodec adapter's
   own same-named method in `codec.rs` — so neither `decode_gif` nor the
@@ -284,7 +286,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pre-validation and after each frame's read, since a stream never reveals its
   length up front. Mutation-verified: removing the checks makes
   `decode_gif_enforces_max_file_size` decode a file past its cap and
-  `streaming_decoder_enforces_max_file_size` stream two frames past it. (0f431ab)
+  `streaming_decoder_enforces_max_file_size` stream two frames past it. (40fa5b1)
 - **Composed frames were charged against `Stats` and never released.**
   `Screen::process_frame` called `stats.try_alloc(composed_bytes, limits)` for
   every frame, and `ComposedFrame` — handed out by value, with no `Drop` hook to
@@ -304,7 +306,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   memory at 13 MB by frame 2 of a 1000×1000 GIF while holding nothing, and
   `next_frame_and_with_next_frame_agree_under_a_memory_cap` fail with
   `MemoryLimitExceeded { current: 13000000, limit: 9000000 }` on a budget
-  `with_next_frame` completes under. (0f431ab)
+  `with_next_frame` completes under. (40fa5b1)
 - **A frame smaller than the logical screen was reported as opaque, and the
   transparency was then stripped.** `GifProbe::has_transparency` was set only
   from a frame's Graphic Control Extension transparent-colour flag, but the
@@ -320,7 +322,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   costs an RGBA buffer; the opposite error costs the caller their pixels.
   Mutation-verified, and the checked-in `border_touching_layers.gif` is a real
   instance: reverting the fix makes
-  `corpus_probe_transparency_matches_decoded_pixels` fail on it. (8dd5cf9)
+  `corpus_probe_transparency_matches_decoded_pixels` fail on it. (6a74d8d)
 - **`MalformedLzw` was never constructed — corrupt LZW surfaced as
   `GifCrate`.** `From<gif::DecodingError>` routed `DecodingError::LzwError` to
   the opaque catch-all, so the variant a caller matches on for GIF corruption
@@ -330,7 +332,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output verbatim ("invalid code in LZW stream"), which the mutation run
   confirms byte for byte. `ErrorCategory` is unchanged — both variants already
   mapped to `Image(Malformed)` — so consumers routing on category see no
-  difference. (8dd5cf9)
+  difference. (6a74d8d)
 
 - **Pushes to `main` now cancel their superseded CI runs.** `ci.yml` keyed its
   concurrency group on `${{ github.head_ref || github.run_id }}`.
@@ -343,12 +345,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other.
 
 - **CI was red on `Clippy` and `Feature permutations`** — and had been for two
-  days across two commits. `510e7a88` (2026-08-27) first went red on both jobs
+  days across two commits. `f90f1449` (2026-08-27) first went red on both jobs
   (run 33036617013) with the identical three `chunks_exact` errors at
   `tests/quantizer_quality.rs:40/44/48` and the identical `E0432` in
-  `tests/sweep_regressions.rs`; `8a2b785a` (2026-08-29, run 33249204557)
+  `tests/sweep_regressions.rs`; `7aa4d941` (2026-08-29, run 33249204557)
   inherited an already-red `main` and caused neither failure. Last green run
-  before that: 30394927799 on `1805e996` (2026-07-28).
+  before that: 30394927799 on `607c903e` (2026-07-28).
   - `Clippy (all features)` failed on three `chunks_exact_to_as_chunks`
     errors in `tests/quantizer_quality.rs` — new on stable Rust 1.98, and
     denied by `-D warnings`. The PNG→RGBA helper now uses
@@ -366,7 +368,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     clippy configurations green afterwards.
   - `Feature permutations` failed to compile `tests/sweep_regressions.rs`
     under `--no-default-features` (E0432: `EncoderConfig`, `decode_gif`,
-    `encode_gif` are `std`-gated). The file arrived in `510e7a88` without the
+    `encode_gif` are `std`-gated). The file arrived in `f90f1449` without the
     `#![cfg(feature = "std")]` that every other std-only suite in `tests/`
     carries; it now has one. A second failure sat behind it in a step CI never
     reached: `diff_static_region_survives_shared_palette` supplies no per-frame
@@ -427,7 +429,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecodingError::Format`, whose `DecodingFormatError` payload is a boxed
   `dyn Error` with no structural variants, so it cannot be re-routed without
   matching on message text. That is exactly the discriminator `MalformedLzw`
-  had and this one lacks. (0ca5cce)
+  had and this one lacks. (6cb4409)
 
 ### QUEUED BREAKING CHANGES
 <!-- Breaking changes that will ship together in the next major (or minor for 0.x)
@@ -754,7 +756,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its own transparent slot) instead of flattening those pixels to an
   opaque gray. Unified with the hybrid RMSE fallback under one
   `needs_per_frame` path. Adds coverage for both source-transparency and
-  partial-diff-after-slot-less-flush cases (9434d85).
+  partial-diff-after-slot-less-flush cases (3e9c911).
 - README: documented the `Limits::default()` security posture (it is
   bomb-protected, NOT unbounded — 16384² dims / 120 MP / 10k frames /
   100 MB file / 1 GB memory / 1000× decompression guard), that `Limits`
@@ -824,18 +826,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Reject zero-dimension GIF images in `check_dimensions` (5323302)
-- Relax decompression ratio limit in roundtrip fuzz target (d5eb050)
+- Reject zero-dimension GIF images in `check_dimensions` (1f2e54a)
+- Relax decompression ratio limit in roundtrip fuzz target (56e671f)
 
 ### Changed
 
-- Bumped zencodec to 0.1.13 (f678856)
+- Bumped zencodec to 0.1.13 (d176d49)
 
 ### Added
 
-- Nightly fuzz workflow (60s on push, 5min nightly) (dba2d7a)
-- Committed fuzz/Cargo.lock for reproducible fuzz builds (afcad3e)
-- Gitignore tooling noise; exclude from packages (b2d388a)
+- Nightly fuzz workflow (60s on push, 5min nightly) (c480a46)
+- Committed fuzz/Cargo.lock for reproducible fuzz builds (c514b27)
+- Gitignore tooling noise; exclude from packages (c5a36e3)
 
 ## [0.7.1] - 2026-04-01
 
