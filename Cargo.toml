@@ -109,7 +109,7 @@ imgref = "1.12.3"
 codec-corpus = "1.0.3"
 archmage = { version = "0.9.33", features = ["std", "testable_dispatch"] }
 # LZW oracle for the inventory tests: the decoder the gif crate runs
-weezl = "0.1.12"
+weezl = "0.2.1"
 
 # Dependencies that don't work on wasm32
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
