@@ -2,6 +2,7 @@
 #![cfg(any(feature = "imagequant", feature = "quantizr", feature = "color_quant"))]
 #![allow(dead_code)]
 
+use fast_ssim2::PixelSlice;
 use imgref::ImgVec;
 use std::fs;
 use std::path::Path;
@@ -37,13 +38,23 @@ fn decode_to_frames(data: &[u8]) -> Option<(u16, u16, Vec<Vec<Rgba>>)> {
 
 fn compute_ssim2(original: &[Rgba], encoded: &[Rgba], width: usize, height: usize) -> f64 {
     // Convert to RGB arrays for fast-ssim2
-    let orig_rgb: Vec<[u8; 3]> = original.iter().map(|p| [p.r, p.g, p.b]).collect();
-    let enc_rgb: Vec<[u8; 3]> = encoded.iter().map(|p| [p.r, p.g, p.b]).collect();
+    let orig_rgb: Vec<rgb::Rgb<u8>> = original
+        .iter()
+        .map(|p| rgb::Rgb::new(p.r, p.g, p.b))
+        .collect();
+    let enc_rgb: Vec<rgb::Rgb<u8>> = encoded
+        .iter()
+        .map(|p| rgb::Rgb::new(p.r, p.g, p.b))
+        .collect();
 
     let orig_img = ImgVec::new(orig_rgb, width, height);
     let enc_img = ImgVec::new(enc_rgb, width, height);
 
-    fast_ssim2::compute_ssimulacra2(orig_img.as_ref(), enc_img.as_ref()).unwrap_or(-1.0)
+    fast_ssim2::compute_ssimulacra2(
+        &PixelSlice::from(orig_img.as_ref()).erase(),
+        &PixelSlice::from(enc_img.as_ref()).erase(),
+    )
+    .unwrap_or(-1.0)
 }
 
 fn test_gif_quality(path: &Path) -> Option<QualityResult> {
