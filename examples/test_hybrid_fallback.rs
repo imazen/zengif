@@ -1,5 +1,6 @@
 //! Test if hybrid palette mode triggers per-frame fallback on diverse GIFs
 
+use fast_ssim2::PixelSlice;
 use imgref::ImgVec;
 use std::fs;
 use std::path::Path;
@@ -19,10 +20,15 @@ fn decode_to_frames(data: &[u8]) -> Option<(u16, u16, Vec<Vec<Rgba>>)> {
 }
 
 fn compute_ssim2(orig: &[Rgba], enc: &[Rgba], w: usize, h: usize) -> f64 {
-    let o: Vec<[u8; 3]> = orig.iter().map(|p| [p.r, p.g, p.b]).collect();
-    let e: Vec<[u8; 3]> = enc.iter().map(|p| [p.r, p.g, p.b]).collect();
-    fast_ssim2::compute_ssimulacra2(ImgVec::new(o, w, h).as_ref(), ImgVec::new(e, w, h).as_ref())
-        .unwrap_or(-1.0)
+    let o: Vec<rgb::Rgb<u8>> = orig.iter().map(|p| rgb::Rgb::new(p.r, p.g, p.b)).collect();
+    let e: Vec<rgb::Rgb<u8>> = enc.iter().map(|p| rgb::Rgb::new(p.r, p.g, p.b)).collect();
+    let original = ImgVec::new(o, w, h);
+    let encoded = ImgVec::new(e, w, h);
+    fast_ssim2::compute_ssimulacra2(
+        &PixelSlice::from(original.as_ref()).erase(),
+        &PixelSlice::from(encoded.as_ref()).erase(),
+    )
+    .unwrap_or(-1.0)
 }
 
 fn main() {

@@ -108,14 +108,14 @@ zenutils-fuzz = "0.1.0"
 imgref = "1.12.3"
 codec-corpus = "1.0.3"
 archmage = { version = "0.9.33", features = ["std", "testable_dispatch"] }
-# LZW oracle for the inventory tests: the decoder the gif crate runs
-weezl = "0.1.12"
+# LZW oracle for the inventory tests: the same LZW implementation used by gif
+weezl = "0.2.1"
 
 # Dependencies that don't work on wasm32
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 zenbench = { version = "0.1.11", features = ["criterion-compat"] }
 # Quality metrics for quantizer comparison tests
-fast-ssim2 = { version = "0.7.1", features = ["imgref"] }
+fast-ssim2 = { version = "0.9.1", features = ["imgref"] }
 # PNG decoding for quantizer quality tests
 png = "0.18.1"
 
