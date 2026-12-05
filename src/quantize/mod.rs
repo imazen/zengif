@@ -390,19 +390,18 @@ impl Quantizer {
         }
     }
 
-    /// Create the backend quantizer instance.
-    pub(crate) fn create_backend(&self) -> Box<dyn QuantizerTrait> {
+    pub(crate) fn backend(&self) -> QuantizerBackend {
         match self {
             #[cfg(feature = "zenquant")]
-            Self::Zenquant { .. } => Box::new(ZenquantQuantizer::new()),
+            Self::Zenquant { .. } => QuantizerBackend::Zenquant,
             #[cfg(feature = "quantette")]
-            Self::Quantette { .. } => Box::new(QuantetteQuantizer::new()),
+            Self::Quantette { .. } => QuantizerBackend::Quantette,
             #[cfg(feature = "quantizr")]
-            Self::Quantizr { .. } => Box::new(QuantizrQuantizer::new()),
+            Self::Quantizr { .. } => QuantizerBackend::Quantizr,
             #[cfg(feature = "imagequant")]
-            Self::Imagequant { .. } => Box::new(ImagequantQuantizer::new()),
+            Self::Imagequant { .. } => QuantizerBackend::Imagequant,
             #[cfg(feature = "color_quant")]
-            Self::ColorQuant { .. } => Box::new(ColorQuantQuantizer::new()),
+            Self::ColorQuant { .. } => QuantizerBackend::ColorQuant,
         }
     }
 }

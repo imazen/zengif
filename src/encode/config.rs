@@ -181,6 +181,11 @@ pub struct EncoderConfig {
     /// **Note**: This is lossy - the output won't be pixel-perfect.
     /// Use 0 for round-trip encoding or when exact reproduction is needed.
     pub lossy_tolerance: u8,
+
+    #[cfg(feature = "zenquant")]
+    pub(crate) zenquant_sample_cap: Option<usize>,
+    #[cfg(feature = "zenquant")]
+    pub(crate) zenquant_max_colors: u16,
 }
 
 /// Compute default buffer frame count based on image dimensions.
@@ -295,7 +300,83 @@ impl EncoderConfig {
             ))]
             palette_error_threshold: Some(5.0), // Hybrid: per-frame fallback when RMSE > 5
             lossy_tolerance: 0, // Lossless by default
+            #[cfg(feature = "zenquant")]
+            zenquant_sample_cap: None,
+            #[cfg(feature = "zenquant")]
+            zenquant_max_colors: 256,
         }
+    }
+
+    #[allow(deprecated)]
+    pub(crate) fn resolve_quantizer_backend(
+        &self,
+    ) -> crate::error::Result<Option<crate::quantize::QuantizerBackend>> {
+        use crate::error::GifError;
+        use crate::quantize::QuantizerBackend;
+        use whereat::at;
+
+        #[cfg(any(
+            feature = "zenquant",
+            feature = "quantette",
+            feature = "imagequant",
+            feature = "quantizr",
+            feature = "color_quant"
+        ))]
+        if let Some(quantizer) = &self.quantizer {
+            return Ok(Some(quantizer.backend()));
+        }
+        if let Some(series) = &self.quantizer_preference {
+            return QuantizerBackend::first_available(series)
+                .map(Some)
+                .ok_or_else(|| {
+                    at!(GifError::QuantizationFailed {
+                        message: concat!(
+                            "none of the quantizer backends in `quantizer_preference` ",
+                            "are compiled into this build (cargo features gate them)",
+                        ),
+                    })
+                });
+        }
+        #[cfg(any(
+            feature = "zenquant",
+            feature = "quantette",
+            feature = "imagequant",
+            feature = "quantizr",
+            feature = "color_quant"
+        ))]
+        return Ok(Some(if self.quantizer_backend.is_available() {
+            self.quantizer_backend
+        } else {
+            QuantizerBackend::default()
+        }));
+        #[cfg(not(any(
+            feature = "zenquant",
+            feature = "quantette",
+            feature = "imagequant",
+            feature = "quantizr",
+            feature = "color_quant"
+        )))]
+        Ok(None)
+    }
+
+    #[cfg(any(
+        feature = "zenquant",
+        feature = "quantette",
+        feature = "imagequant",
+        feature = "quantizr",
+        feature = "color_quant"
+    ))]
+    pub(crate) fn allows_exact_gray(&self) -> bool {
+        #[cfg(feature = "zenquant")]
+        if self.zenquant_max_colors < 256
+            && matches!(
+                self.resolve_quantizer_backend(),
+                Ok(Some(crate::quantize::QuantizerBackend::Zenquant))
+            )
+        {
+            return false;
+        }
+        self.quality == 100
     }
 
     /// Set lossy frame differencing tolerance.

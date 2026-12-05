@@ -12,21 +12,22 @@
 #   pub modules                                 1
 #   pub types (struct/enum/trait/alias)         1
 #   free functions                              2
-#   inherent methods                            9
+#   inherent methods                           10
 #   struct fields                               5
 #   trait roster entries (type × trait)        12
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
-#   (root)                           15
+#   (root)                           16
 #   __bench_expand                    2
 #   detect                            1
 
-## items (18 lines)
+## items (19 lines)
 
 #[non_exhaustive] pub struct InternalParams
 pub fn EncoderConfig::quantizer_backend(self, QuantizerBackend) -> Self
 pub fn EncoderConfig::with_internal_params(self, InternalParams) -> Self
+pub fn GifCustomParams::assert_fields_are_eq(&self)
 pub fn InternalParams::clone(&self) -> Self
 pub fn InternalParams::default() -> Self
 pub fn InternalParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result

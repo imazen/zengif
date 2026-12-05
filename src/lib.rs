@@ -254,8 +254,8 @@ mod inventory;
 pub mod sweep;
 #[cfg(feature = "std")]
 pub use codec::{
-    GifAnimationFrameDecoder, GifAnimationFrameEncoder, GifDecodeJob, GifDecoder, GifDecoderConfig,
-    GifEncodeJob, GifEncoder, GifEncoderConfig,
+    GifAnimationFrameDecoder, GifAnimationFrameEncoder, GifCustomParams, GifDecodeJob, GifDecoder,
+    GifDecoderConfig, GifEncodeJob, GifEncoder, GifEncoderConfig,
 };
 
 // Re-export enough for user convenience

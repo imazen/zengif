@@ -256,16 +256,7 @@ impl<'a> Encoder<'a> {
             (Some(enc), Vec::new(), has_global)
         };
 
-        // Resolution precedence:
-        //   1. `quantizer` — REQUIRED choice (cfg-gated `Quantizer`
-        //      variants: demanding an uncompiled backend fails to
-        //      compile, so reaching here means it exists).
-        //   2. `quantizer_preference` — soft series over the
-        //      always-representable `QuantizerBackend` vocabulary:
-        //      first compiled entry wins, and an explicit series with
-        //      NO compiled entry errors loudly — never silently
-        //      substituted (the silent-wrong-encode class).
-        //   3. deprecated `quantizer_backend`, then `auto()`.
+        let backend = config.resolve_quantizer_backend()?;
         #[cfg(any(
             feature = "zenquant",
             feature = "quantette",
@@ -273,39 +264,18 @@ impl<'a> Encoder<'a> {
             feature = "quantizr",
             feature = "color_quant"
         ))]
-        #[allow(deprecated)] // quantizer_backend fallback for backward compat
-        let quantizer = {
-            if let Some(series) = &config.quantizer_preference
-                && config.quantizer.is_none()
-                && crate::quantize::QuantizerBackend::first_available(series).is_none()
-            {
-                return Err(at!(GifError::QuantizationFailed {
-                    message: "none of the quantizer backends in `quantizer_preference` \
-                              are compiled into this build (cargo features gate them)"
-                }));
+        let quantizer = match backend {
+            #[cfg(feature = "zenquant")]
+            Some(crate::quantize::QuantizerBackend::Zenquant) => {
+                Box::new(crate::quantize::ZenquantQuantizer::with_settings(
+                    config.zenquant_sample_cap,
+                    config.zenquant_max_colors,
+                )) as Box<dyn crate::quantize::QuantizerTrait>
             }
-            config
-                .quantizer
-                .as_ref()
-                .map(|q| q.create_backend())
-                .or_else(|| {
-                    config
-                        .quantizer_preference
-                        .as_deref()
-                        .and_then(crate::quantize::QuantizerBackend::first_available)
-                        .and_then(|b| b.create_quantizer())
-                })
-                .or_else(|| config.quantizer_backend.create_quantizer())
-                .or_else(|| Some(crate::quantize::Quantizer::auto().create_backend()))
-                .ok_or_else(|| {
-                    at!(GifError::QuantizationFailed {
-                        message: "requested quantizer backend is not available \
-                                  (its feature may not be enabled)"
-                    })
-                })?
+            other => other
+                .and_then(|backend| backend.create_quantizer())
+                .expect("quantizer resolution selects a compiled backend"),
         };
-        // Builds with no quantizer backend cannot honor an explicit
-        // preference series — error loudly rather than silently ignore it.
         #[cfg(not(any(
             feature = "zenquant",
             feature = "quantette",
@@ -313,12 +283,7 @@ impl<'a> Encoder<'a> {
             feature = "quantizr",
             feature = "color_quant"
         )))]
-        if config.quantizer_preference.is_some() {
-            return Err(at!(GifError::QuantizationFailed {
-                message: "`quantizer_preference` is set but this build has no \
-                          quantizer backends compiled in (cargo features gate them)"
-            }));
-        }
+        let _ = backend;
 
         Ok(Self {
             encoder,
@@ -471,6 +436,10 @@ impl<'a> Encoder<'a> {
             palette_error_threshold: None, // Round-trip: always use global palette
 
             lossy_tolerance: 0, // Lossless for round-trip
+            #[cfg(feature = "zenquant")]
+            zenquant_sample_cap: None,
+            #[cfg(feature = "zenquant")]
+            zenquant_max_colors: 256,
         };
 
         // Use Cow::Owned so the config is owned by the encoder and
@@ -771,7 +740,9 @@ impl<'a> Encoder<'a> {
         // wins — the exact gray palette is byte-identical to the lossless
         // backends but larger than the lossy ones, so overriding them would
         // cost bytes (see benchmarks/grayscale_rd_2026-06-13.md).
-        let gray = (self.config.quality == 100)
+        let gray = self
+            .config
+            .allows_exact_gray()
             .then(|| {
                 crate::quantize::grayscale::GrayPalette::try_build(&frame_refs, force_transparent)
             })
@@ -1210,7 +1181,9 @@ impl<'a> Encoder<'a> {
                 // quality the configured (lossy, rate-aware) quantizer is what the
                 // user asked for and is smaller, so the gray path stays out of the
                 // way (see benchmarks/grayscale_rd_2026-06-13.md).
-                let gray = (self.config.quality == 100)
+                let gray = self
+                    .config
+                    .allows_exact_gray()
                     .then(|| crate::quantize::grayscale::try_quantize_frame(&frame_pixels))
                     .flatten();
                 let quantized = if let Some(gray) = gray {
