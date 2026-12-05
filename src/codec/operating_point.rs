@@ -1,8 +1,6 @@
 //! Negotiation for the GIF encoder's native configuration.
 
-use core::hash::{Hash, Hasher};
 use std::borrow::Cow;
-use std::collections::hash_map::DefaultHasher;
 
 use zencodec::encode::{
     ConflictPolicy, ConflictResolution, CustomCodecParams, CustomParamsError, DecodeComplexity,
@@ -13,10 +11,12 @@ use zencodec::encode::{
 use zencodec::estimate::ImageCharacteristics;
 
 use super::GifEncoderConfig;
-use crate::{EncoderConfig, QuantizerBackend, Repeat};
-use zencodec::{ImageFormat, UnsupportedOperation};
+use crate::encode::{normalized_float_bits, quantizer_uses_dithering, resolved_fingerprint};
+use crate::quantize::ZENQUANT_DEFAULT_SAMPLE_CAP;
+use crate::{EncoderConfig, QuantizerBackend};
+use zencodec::ImageFormat;
 
-pub(super) const SAMPLE_RANGE: [i32; 2] = [1024, 131_072];
+pub(super) const SAMPLE_RANGE: [i32; 2] = [1024, ZENQUANT_DEFAULT_SAMPLE_CAP as i32];
 const EFFORT_STEPS: [EffortStep; 3] = [
     EffortStep::new(Effort::FASTEST, "Small sample").with_native_effort(SAMPLE_RANGE[0]),
     EffortStep::new(Effort::BALANCED, "Medium sample").with_native_effort(66_048),
@@ -82,7 +82,7 @@ impl GifCustomParams {
     /// Set the dithering strength in 0.0–1.0 on a backend with dithering.
     #[must_use]
     pub fn with_dithering(mut self, strength: f32) -> Self {
-        self.dithering = Some(float_bits(strength));
+        self.dithering = Some(normalized_float_bits(strength));
         self
     }
 
@@ -153,10 +153,6 @@ impl CustomCodecParams for GifCustomParams {
     }
 }
 
-fn float_bits(value: f32) -> u32 {
-    if value == 0.0 { 0 } else { value.to_bits() }
-}
-
 fn sample_cap(effort: Effort, image: Option<&ImageCharacteristics>) -> Option<i32> {
     match effort {
         Effort::Fixed(level) => Some(Effort::map_level_to_range(level, SAMPLE_RANGE)),
@@ -210,7 +206,7 @@ impl GifEncoderConfig {
     fn effort_is_active(&self) -> bool {
         #[cfg(feature = "zenquant")]
         {
-            self.inner.quality >= 40
+            crate::quantize::zenquant_quality(self.inner.quality) != zenquant::Quality::Fast
                 && self.inner.global_palette.is_none()
                 && matches!(
                     self.inner.resolve_quantizer_backend(),
@@ -251,7 +247,17 @@ impl GifEncoderConfig {
         image: Option<&ImageCharacteristics>,
     ) -> Result<Option<i32>, EffortError> {
         match self.effort {
-            None => Ok(self.effort_is_active().then_some(SAMPLE_RANGE[1])),
+            None => {
+                #[cfg(feature = "zenquant")]
+                if self.effort_is_active() {
+                    let cap = self
+                        .inner
+                        .zenquant_sample_cap
+                        .unwrap_or(ZENQUANT_DEFAULT_SAMPLE_CAP);
+                    return Ok(Some(cap as i32));
+                }
+                Ok(None)
+            }
             Some(effort) if self.effort_is_active() => sample_cap(effort, image)
                 .map(Some)
                 .ok_or(EffortError::Unsupported),
@@ -259,21 +265,28 @@ impl GifEncoderConfig {
         }
     }
 
-    pub(super) fn encoder_settings(
+    pub(crate) fn encoder_settings(
         &self,
         image: Option<&ImageCharacteristics>,
-    ) -> Result<Cow<'_, EncoderConfig>, UnsupportedOperation> {
-        let cap = self
-            .resolved_sample_cap(image)
-            .map_err(|_| UnsupportedOperation::Effort)?;
+    ) -> Result<Cow<'_, EncoderConfig>, EffortError> {
+        Ok(self.settings_with_sample_cap(self.resolved_sample_cap(image)?))
+    }
+
+    fn settings_with_sample_cap(&self, cap: Option<i32>) -> Cow<'_, EncoderConfig> {
         #[cfg(feature = "zenquant")]
-        if let Some(cap) = cap.filter(|&cap| cap != SAMPLE_RANGE[1]) {
+        if let Some(cap) = cap.map(|cap| cap as usize)
+            && cap
+                != self
+                    .inner
+                    .zenquant_sample_cap
+                    .unwrap_or(ZENQUANT_DEFAULT_SAMPLE_CAP)
+        {
             let mut settings = self.inner.clone();
-            settings.zenquant_sample_cap = Some(cap as usize);
-            return Ok(Cow::Owned(settings));
+            settings.zenquant_sample_cap = (cap != ZENQUANT_DEFAULT_SAMPLE_CAP).then_some(cap);
+            return Cow::Owned(settings);
         }
         let _ = cap;
-        Ok(Cow::Borrowed(&self.inner))
+        Cow::Borrowed(&self.inner)
     }
 
     pub(super) fn configure(
@@ -566,7 +579,7 @@ impl GifEncoderConfig {
         let backend = self.backend()?;
         let cap = self.resolved_sample_cap(Some(image))?;
         let custom = self.resolved_custom(backend, cap);
-        let fingerprint = self.fingerprint(image, &custom);
+        let fingerprint = resolved_fingerprint(&self.settings_with_sample_cap(cap), backend);
         let option = DECODE_OPTIONS[0];
         let mut point = OperatingPoint::new(option.tier())
             .with_resolved_fingerprint(fingerprint)
@@ -675,78 +688,15 @@ impl GifEncoderConfig {
         if backend.is_some() {
             custom.shared_palette = Some(self.inner.shared_palette);
             if uses_dithering(backend) {
-                custom.dithering = Some(float_bits(self.inner.dithering));
+                custom.dithering = Some(normalized_float_bits(self.inner.dithering));
             }
         }
         custom
-    }
-
-    fn fingerprint(&self, image: &ImageCharacteristics, custom: &GifCustomParams) -> u64 {
-        let mut hash = DefaultHasher::new();
-        (image.width(), image.height(), image.frame_count()).hash(&mut hash);
-        match self.inner.repeat {
-            Repeat::Once | Repeat::Count(0) => Some(0u16),
-            Repeat::Count(n) => Some(n),
-            Repeat::Infinite => None,
-        }
-        .hash(&mut hash);
-        self.inner
-            .global_palette
-            .as_ref()
-            .map(Vec::len)
-            .hash(&mut hash);
-        if let Some(palette) = &self.inner.global_palette {
-            for color in palette {
-                [color.r, color.g, color.b].hash(&mut hash);
-            }
-        }
-        custom.use_transparency.hash(&mut hash);
-        if self.inner.use_transparency && image.frame_count() > 1 {
-            self.inner.lossy_tolerance.hash(&mut hash);
-        }
-        custom
-            .quantizer
-            .map(|backend| backend as u8)
-            .hash(&mut hash);
-        custom.kmeans_sample_cap.hash(&mut hash);
-        custom.max_colors.hash(&mut hash);
-        custom.shared_palette.hash(&mut hash);
-        custom.dithering.hash(&mut hash);
-        #[cfg(any(
-            feature = "zenquant",
-            feature = "quantette",
-            feature = "imagequant",
-            feature = "quantizr",
-            feature = "color_quant"
-        ))]
-        {
-            let quality = self.inner.quality;
-            self.inner.allows_exact_gray().hash(&mut hash);
-            match custom.quantizer {
-                Some(QuantizerBackend::Zenquant) => {
-                    (quality >= 40, quality >= 75).hash(&mut hash);
-                }
-                Some(QuantizerBackend::Imagequant) => quality.hash(&mut hash),
-                Some(QuantizerBackend::ColorQuant) => {
-                    (u16::from(100 - quality.clamp(1, 100)) * 29 / 99 + 1).hash(&mut hash);
-                }
-                _ => {}
-            }
-            if self.inner.shared_palette {
-                self.inner.max_buffer_frames.hash(&mut hash);
-                self.inner.max_buffer_bytes.hash(&mut hash);
-                self.inner
-                    .palette_error_threshold
-                    .map(float_bits)
-                    .hash(&mut hash);
-            }
-        }
-        hash.finish()
     }
 }
 
 fn uses_dithering(backend: Option<QuantizerBackend>) -> bool {
-    backend.is_some_and(|backend| backend != QuantizerBackend::ColorQuant)
+    backend.is_some_and(quantizer_uses_dithering)
 }
 
 pub(super) fn requested_effort(params: &EncodeParams) -> Option<Effort> {

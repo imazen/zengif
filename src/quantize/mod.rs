@@ -61,6 +61,13 @@ pub use quantizr_impl::QuantizrQuantizer;
 #[cfg(feature = "zenquant")]
 pub use zenquant_impl::ZenquantQuantizer;
 
+#[cfg(feature = "color_quant")]
+pub(crate) use color_quant_impl::color_quant_sample_factor;
+#[cfg(feature = "zenquant")]
+pub(crate) use zenquant_impl::zenquant_quality;
+
+pub(crate) const ZENQUANT_DEFAULT_SAMPLE_CAP: usize = 131_072;
+
 /// Result of quantizing a single frame.
 #[derive(Debug, Clone)]
 #[non_exhaustive]

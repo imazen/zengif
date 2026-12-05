@@ -6,6 +6,14 @@ use crate::types::Rgba;
 use enough::Stop;
 use whereat::at;
 
+pub(crate) fn zenquant_quality(quality: u8) -> zenquant::Quality {
+    match quality {
+        75.. => zenquant::Quality::Best,
+        40.. => zenquant::Quality::Balanced,
+        _ => zenquant::Quality::Fast,
+    }
+}
+
 /// zenquant-based quantizer.
 ///
 /// Uses the zenquant library for perceptual-quality color quantization.
@@ -43,22 +51,14 @@ impl ZenquantQuantizer {
 
     /// Build a zenquant config from zengif's QuantizeConfig.
     fn make_config(&self, config: &QuantizeConfig) -> zenquant::QuantizeConfig {
-        let mut zq = zenquant::QuantizeConfig::new(zenquant::OutputFormat::Gif)
-            .with_max_colors(u32::from(self.max_colors));
-        if let Some(cap) = self.sample_cap {
-            zq = zq.with_kmeans_sample_cap(cap);
-        }
-        // Map quality ranges to zenquant Quality enum
-        zq = if config.quality >= 75 {
-            zq.with_quality(zenquant::Quality::Best)
-        } else if config.quality >= 40 {
-            zq.with_quality(zenquant::Quality::Balanced)
-        } else {
-            zq.with_quality(zenquant::Quality::Fast)
-        };
-        // Map dithering level
-        zq = zq._with_dither_strength(config.dithering);
-        zq
+        zenquant::QuantizeConfig::new(zenquant::OutputFormat::Gif)
+            .with_max_colors(u32::from(self.max_colors))
+            .with_kmeans_sample_cap(
+                self.sample_cap
+                    .unwrap_or(super::ZENQUANT_DEFAULT_SAMPLE_CAP),
+            )
+            .with_quality(zenquant_quality(config.quality))
+            ._with_dither_strength(config.dithering)
     }
 
     /// Convert zengif Rgba pixels to zenquant RGBA pixels.

@@ -900,7 +900,7 @@ impl GifEncoder {
         let settings = self
             .config
             .encoder_settings(Some(&image))
-            .map_err(GifError::from)?;
+            .map_err(|_| GifError::from(zencodec::UnsupportedOperation::Effort))?;
         let data = EncodeRequest::new(&settings, w, h)
             .limits(&limits)
             .stop(&self.pulse)
@@ -1122,7 +1122,7 @@ impl GifAnimationFrameEncoder {
             let settings = self
                 .config
                 .encoder_settings(image.as_ref())
-                .map_err(GifError::from)?;
+                .map_err(|_| GifError::from(zencodec::UnsupportedOperation::Effort))?;
             let config = Cow::Owned(settings.into_owned());
             let limits = std::borrow::Cow::Owned(self.gif_limits.clone());
 

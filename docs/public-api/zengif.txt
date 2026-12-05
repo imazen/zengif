@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zengif.txt 546 lines (supported surface) | zengif.features.txt 37 added (features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,std,zenquant) | zengif.internal.txt 30 lines (19 hidden + 19 excluded-feature)
+# files: zengif.txt 547 lines (supported surface) | zengif.features.txt 37 added (features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,std,zenquant) | zengif.internal.txt 31 lines (19 hidden + 20 excluded-feature)
 
 ## summary
 #
@@ -14,11 +14,11 @@
 #   pub types (struct/enum/trait/alias)        50
 #   pub consts/statics                          7
 #   free functions                             19
-#   inherent methods                          180
+#   inherent methods                          181
 #   struct fields                             164
 #   enum variants                              64
 #   re-exports                                  2
-#   trait roster entries (type × trait)       141
+#   trait roster entries (type × trait)       142
 #   auto-trait-complete types                  35
 #   auto-trait exceptions                      11
 #
@@ -26,9 +26,9 @@
 #   (root)                          392
 #   detect                           35
 #   heuristics                       30
-#   sweep                            33
+#   sweep                            34
 
-## items (490 lines)
+## items (491 lines)
 
 pub mod zengif
 pub use Stop
@@ -128,9 +128,10 @@ pub sweep::SweepVariant::dithering: f32
 pub sweep::SweepVariant::quality: u8
 pub fn sweep::SweepVariant::build(&self) -> EncoderConfig
 pub fn sweep::SweepVariant::dithering_applies(QuantizerBackend) -> bool
+pub fn sweep::SweepVariant::resolve(&self, &zencodec::traits::encoding::EncodeParams, &zencodec::estimate::ImageCharacteristics) -> core::result::Result<EncoderConfig, zencodec::operating_point::EncodeParamsError>
 pub fn sweep::compiled_backends() -> alloc::vec::Vec<QuantizerBackend>
 pub fn sweep::compute_tier(&sweep::SweepVariant) -> u8
-pub fn sweep::fingerprint(&sweep::SweepVariant) -> u64
+pub fn sweep::fingerprint(impl core::convert::Into<EncoderConfig>) -> u64
 pub fn sweep::plan(&sweep::SweepAxes, &sweep::QualityGrid) -> sweep::SweepPlan
 pub fn sweep::plan_constrained(&sweep::SweepAxes, &sweep::QualityGrid, core::option::Option<u8>, core::option::Option<u8>) -> sweep::SweepPlan
 pub fn sweep::variant_from_cell_id(&str) -> core::result::Result<sweep::SweepVariant, alloc::string::String>
@@ -525,7 +526,7 @@ pub type Result<T> = core::result::Result<T, whereat::at::At<GifError>>
 
 ComposedFrame: Clone, Debug
 DisposalMethod: Clone, Copy, Debug, Default, Eq, From<gif::common::DisposalMethod>, PartialEq
-EncoderConfig: Clone, Debug
+EncoderConfig: Clone, Debug, From<&sweep::SweepVariant>
 FrameInput: Clone, Debug
 FrameIterator<'_, R>: Iterator
 GifAnimationFrameDecoder: zencodec::traits::decoder::AnimationFrameDecoder
