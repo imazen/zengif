@@ -6,6 +6,10 @@ use crate::types::Rgba;
 use enough::Stop;
 use whereat::at;
 
+pub(crate) fn color_quant_sample_factor(quality: u8) -> i32 {
+    i32::from(100 - quality.clamp(1, 100)) * 29 / 99 + 1
+}
+
 /// ColorQuant-based quantizer.
 ///
 /// Uses the color_quant library with the NEUQUANT algorithm.
@@ -64,7 +68,7 @@ impl QuantizerTrait for ColorQuantQuantizer {
 
         // sampling_factor: 1 = best quality (slowest), 30 = fastest
         // Map quality 1-100 to sampling_factor 30-1
-        let sampling_factor = (100 - config.quality.clamp(1, 100)) as i32 * 29 / 99 + 1;
+        let sampling_factor = color_quant_sample_factor(config.quality);
 
         let nq = NeuQuant::new(sampling_factor, 256, &pixel_bytes);
         let palette_rgba = nq.color_map_rgba();
@@ -106,7 +110,7 @@ impl QuantizerTrait for ColorQuantQuantizer {
             }
         }
 
-        let sampling_factor = (100 - config.quality.clamp(1, 100)) as i32 * 29 / 99 + 1;
+        let sampling_factor = color_quant_sample_factor(config.quality);
 
         let nq = NeuQuant::new(sampling_factor, 256, &all_pixels);
         let palette_rgba = nq.color_map_rgba();

@@ -24,8 +24,17 @@
     )
 ))]
 
-use zengif::sweep::{QualityGrid, SweepAxes, plan};
-use zengif::{FrameInput, Limits, Rgba, decode_gif, encode_gif};
+use zencodec::encode::EncoderConfig as _;
+use zencodec::estimate::ImageCharacteristics;
+use zengif::sweep::{QualityGrid, SweepAxes, SweepVariant, fingerprint, plan};
+use zengif::{FrameInput, GifEncoderConfig, Limits, Rgba, decode_gif, encode_gif};
+use zenpixels::PixelFormat;
+
+fn adapter(variant: &SweepVariant) -> GifEncoderConfig {
+    let mut config = GifEncoderConfig::new();
+    *config.inner_mut() = variant.build();
+    config
+}
 
 fn px(r: u8, g: u8, b: u8) -> Rgba {
     Rgba { r, g, b, a: 255 }
@@ -131,7 +140,18 @@ fn sweep_cells_decode_and_steps_are_live() {
     let mut bytes: Vec<Vec<usize>> = vec![Vec::new(); p.cells.len()];
     for &ci in &subset {
         let cell = &p.cells[ci];
+        let config = adapter(&cell.variant);
         for img in &images {
+            let image =
+                ImageCharacteristics::new(img.w.into(), img.h.into(), PixelFormat::RGBA8_SRGB);
+            let point = config.try_resolve_operating_point(&image).unwrap();
+            assert_eq!(
+                point.resolved_fingerprint(),
+                Some(cell.fingerprint),
+                "{} on {}",
+                cell.id,
+                img.name
+            );
             let gif = encode_cell(&cell.variant, img);
             // Pattern 14: every cell must decode.
             match decode_gif(&gif, Limits::none(), &enough::Unstoppable) {
@@ -212,4 +232,133 @@ fn sweep_cells_decode_and_steps_are_live() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+#[cfg(feature = "zenquant")]
+#[test]
+fn resolved_variants_match_the_adapter_across_effort_decode_and_custom_params() {
+    use std::collections::BTreeSet;
+    use zencodec::encode::{ConflictPolicy, DecodeComplexity, Effort, EncodeParams};
+    use zengif::{GifCustomParams, QuantizerBackend};
+
+    let variant = SweepVariant {
+        quality: 80,
+        dithering: 0.5,
+        backend: QuantizerBackend::Zenquant,
+    };
+    let config = adapter(&variant);
+    let image = ImageCharacteristics::new(381, 509, PixelFormat::RGBA8_SRGB);
+    let base = fingerprint(&variant);
+    let mut seen = BTreeSet::new();
+    for effort in [
+        Effort::FASTEST,
+        Effort::adaptive(0.25),
+        Effort::codec_specific(12_000),
+    ] {
+        for custom in [
+            GifCustomParams::new().with_max_colors(16),
+            GifCustomParams::new().with_dithering(0.0),
+            GifCustomParams::new()
+                .with_shared_palette(true)
+                .with_transparency(true)
+                .with_lossy_tolerance(4),
+        ] {
+            let mut aliases = BTreeSet::new();
+            for tier in [
+                DecodeComplexity::Normal,
+                DecodeComplexity::Unconstrained,
+                DecodeComplexity::Fastest,
+            ] {
+                let params = EncodeParams::new()
+                    .with_effort(effort)
+                    .with_decode_complexity(tier)
+                    .with_custom(custom.clone())
+                    .with_conflict_policy(ConflictPolicy::SnapToSupported);
+                let native = variant.resolve(&params, &image).unwrap();
+                let digest = fingerprint(native);
+                let point = config
+                    .try_resolve_operating_point_with(&params, &image)
+                    .unwrap();
+                assert_eq!(point.resolved_fingerprint(), Some(digest));
+                assert_ne!(digest, base);
+                aliases.insert(digest);
+            }
+            assert_eq!(aliases.len(), 1, "all requests select GIF LZW");
+            assert!(seen.insert(*aliases.first().unwrap()));
+        }
+    }
+    assert_eq!(seen.len(), 9);
+
+    let params = EncodeParams::new().with_effort(Effort::adaptive(0.25));
+    let small = ImageCharacteristics::new(96, 96, PixelFormat::RGBA8_SRGB);
+    assert_ne!(
+        fingerprint(variant.resolve(&params, &small).unwrap()),
+        fingerprint(variant.resolve(&params, &image).unwrap())
+    );
+
+    let params = EncodeParams::new().with_effort(Effort::codec_specific(12_000));
+    let native = variant.resolve(&params, &image).unwrap();
+    let sampled = fingerprint(native.clone());
+    let mut reused = GifEncoderConfig::new();
+    *reused.inner_mut() = native;
+    let point = reused.try_resolve_operating_point(&image).unwrap();
+    assert_eq!(point.resolved_fingerprint(), Some(sampled));
+    assert_eq!(point.effective_native_effort(), Some(12_000));
+    let at_max = reused
+        .try_with_effort(Effort::MAX_PRACTICAL)
+        .unwrap()
+        .try_resolve_operating_point(&image)
+        .unwrap();
+    assert_eq!(at_max.resolved_fingerprint(), Some(base));
+}
+
+#[cfg(all(feature = "__expert", feature = "zenquant"))]
+#[test]
+fn each_effective_expert_override_changes_the_digest() {
+    use zengif::sweep::compiled_backends;
+    use zengif::{InternalParams, QuantizerBackend};
+
+    let variant = SweepVariant {
+        quality: 80,
+        dithering: 0.5,
+        backend: QuantizerBackend::Zenquant,
+    };
+    let base = fingerprint(&variant);
+    assert_eq!(
+        fingerprint(variant.build_with_internal_params(InternalParams::default())),
+        base
+    );
+
+    let mut quality = InternalParams::default();
+    quality.quality = Some(50);
+    let mut dithering = InternalParams::default();
+    dithering.dithering = Some(0.0);
+    let mut transparency = InternalParams::default();
+    transparency.use_transparency = Some(true);
+    let image = ImageCharacteristics::new(40, 30, PixelFormat::RGBA8_SRGB);
+    for params in [quality, dithering, transparency] {
+        let native = variant.build_with_internal_params(params);
+        let mut config = GifEncoderConfig::new();
+        *config.inner_mut() = native.clone();
+        let digest = fingerprint(native);
+        assert_ne!(digest, base);
+        assert_eq!(
+            config
+                .try_resolve_operating_point(&image)
+                .unwrap()
+                .resolved_fingerprint(),
+            Some(digest)
+        );
+    }
+
+    for backend in compiled_backends() {
+        let mut preference = InternalParams::default();
+        preference.quantizer_preference = Some(vec![backend]);
+        let digest = fingerprint(variant.build_with_internal_params(preference));
+        if backend == variant.backend {
+            assert_eq!(digest, base, "the preference resolves to the same backend");
+        } else {
+            assert_ne!(digest, base);
+        }
+    }
 }

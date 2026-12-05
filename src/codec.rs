@@ -17,7 +17,11 @@ use alloc::vec::Vec;
 
 use zencodec::animation::FrameDuration;
 use zencodec::decode::{AnimationFrame, DecodeOutput, OutputInfo, OwnedAnimationFrame, SinkError};
-use zencodec::encode::EncodeOutput;
+use zencodec::encode::{
+    DecodeComplexity, DecodeComplexityError, DecodeComplexityOption, Effort, EffortError,
+    EffortSupport, EncodeOutput, EncodeParams, EncodeParamsError, OperatingPoint,
+};
+use zencodec::estimate::ImageCharacteristics;
 use zencodec::{CodecError, ImageFormat, ImageInfo, ImageSequence, Metadata, ResourceLimits};
 use zenpixels::{ChannelOrder, ColorSpace, PixelBuf, PixelFormat, PixelView, SampleType};
 
@@ -33,6 +37,9 @@ use whereat::At;
 use whereat::at;
 
 use crate::{Decoder, GifError, Limits};
+
+mod operating_point;
+pub use operating_point::GifCustomParams;
 
 // An optional metadata probe may fail on unsupported input, but a stop is
 // terminal. Re-polling cannot recover a reason from a token that fires once.
@@ -215,8 +222,8 @@ static DECODE_DESCRIPTORS: &[PixelFormat] = &[
     feature = "quantizr",
     feature = "color_quant"
 ))]
-static GIF_ENCODE_CAPS: zencodec::encode::EncodeCapabilities =
-    zencodec::encode::EncodeCapabilities::new()
+static GIF_ENCODE_CAPS: zencodec::encode::EncodeCapabilities = {
+    let caps = zencodec::encode::EncodeCapabilities::new()
         .with_stop(true)
         .with_animation(true)
         .with_animation_timing(true)
@@ -228,6 +235,13 @@ static GIF_ENCODE_CAPS: zencodec::encode::EncodeCapabilities =
         .with_enforces_max_pixels(true)
         .with_enforces_max_memory(true)
         .with_quality_range(0.0, 100.0);
+    if cfg!(feature = "zenquant") {
+        let [min, max] = operating_point::SAMPLE_RANGE;
+        caps.with_effort_range(min, max)
+    } else {
+        caps
+    }
+};
 
 #[cfg(not(any(
     feature = "zenquant",
@@ -268,6 +282,18 @@ static GIF_DECODE_CAPS: zencodec::decode::DecodeCapabilities =
 /// Supports both single-frame and animation encoding. Quality maps to
 /// the quantizer quality setting. Lossless mode sets lossy tolerance to 0.
 ///
+/// Through zencodec's checked parameter API, [`GifCustomParams`] controls
+/// palette generation and frame differencing. With zenquant active at
+/// quality 40 or above and no supplied global palette, effort controls the
+/// pixel k-means sample cap. The suggested caps are 1,024, 66,048 and 131,072.
+/// Adaptive effort uses total canvas pixels and requires a frame count at
+/// animation startup. Work budgets are unsupported.
+///
+/// GIF uses one non-interlaced LZW decode tier. Both
+/// [`DecodeComplexity::Normal`] and [`DecodeComplexity::Unconstrained`] select it.
+/// Operating points report a neutral file-size estimate across sampling caps
+/// at the same fidelity and native settings.
+///
 /// # Quantizer Required
 ///
 /// GIF encoding requires a color quantizer feature to be enabled
@@ -278,6 +304,8 @@ pub struct GifEncoderConfig {
     limits: ResourceLimits,
     quality: Option<f32>,
     lossless: Option<bool>,
+    effort: Option<Effort>,
+    decode_complexity: Option<DecodeComplexity>,
 }
 
 impl GifEncoderConfig {
@@ -301,6 +329,8 @@ impl GifEncoderConfig {
             limits: ResourceLimits::default(),
             quality: None,
             lossless: None,
+            effort: None,
+            decode_complexity: None,
         }
     }
 
@@ -560,6 +590,83 @@ impl zencodec::encode::EncoderConfig for GifEncoderConfig {
         }
     }
 
+    fn with_generic_effort(self, effort: i32) -> Self {
+        let [min, max] = operating_point::SAMPLE_RANGE;
+        if self.effort_support().is_supported() {
+            let mut config = self;
+            config.effort = Some(Effort::CodecSpecific(effort.clamp(min, max)));
+            config
+        } else {
+            self
+        }
+    }
+
+    fn generic_effort(&self) -> Option<i32> {
+        self.native_effort()
+    }
+
+    fn try_with_effort(self, effort: Effort) -> Result<Self, EffortError> {
+        self.set_effort(effort)
+    }
+
+    fn effort(&self) -> Option<Effort> {
+        self.effort
+    }
+
+    fn supported_efforts(&self) -> EffortSupport {
+        self.effort_support()
+    }
+
+    fn try_with_decode_complexity(
+        mut self,
+        tier: DecodeComplexity,
+    ) -> Result<Self, DecodeComplexityError> {
+        operating_point::check_decode_complexity(tier)?;
+        self.decode_complexity = Some(tier);
+        Ok(self)
+    }
+
+    fn decode_complexity(&self) -> Option<DecodeComplexity> {
+        self.decode_complexity
+    }
+
+    fn supported_decode_complexities(&self) -> Cow<'static, [DecodeComplexityOption]> {
+        operating_point::decode_options()
+    }
+
+    fn try_with_params(self, params: &EncodeParams) -> Result<Self, EncodeParamsError> {
+        self.configure(params).map(|(config, _)| config)
+    }
+
+    fn try_resolve_operating_point(
+        &self,
+        image: &ImageCharacteristics,
+    ) -> Result<OperatingPoint, EncodeParamsError> {
+        self.resolve_point(image)
+    }
+
+    fn try_resolve_operating_point_with(
+        &self,
+        params: &EncodeParams,
+        image: &ImageCharacteristics,
+    ) -> Result<OperatingPoint, EncodeParamsError> {
+        let (config, adjustments) = self.clone().configure(params)?;
+        let mut point = config.resolve_point(image)?;
+        if let Some(fidelity) = params.fidelity() {
+            point = point.with_requested_fidelity(fidelity);
+        }
+        if let Some(effort) = operating_point::requested_effort(params) {
+            point = point.with_requested_effort(effort);
+        }
+        if let Some(tier) = params.decode_complexity() {
+            point = point.with_requested_decode_complexity(tier);
+        }
+        for adjustment in adjustments {
+            point = point.with_adjustment(adjustment);
+        }
+        Ok(point)
+    }
+
     fn estimate_encode_resources(
         &self,
         image: &zencodec::estimate::ImageCharacteristics,
@@ -707,9 +814,9 @@ impl zencodec::encode::EncodeJob for GifEncodeJob {
 
     fn animation_frame_encoder(self) -> Result<GifAnimationFrameEncoder, At<CodecError>> {
         // Map loop_count to GIF repeat
-        let mut inner_config = self.config.inner.clone();
+        let mut config = self.config;
         if let Some(count) = self.loop_count {
-            inner_config.repeat = match count {
+            config.inner.repeat = match count {
                 Some(0) => Repeat::Infinite,
                 Some(1) | None => Repeat::Once,
                 Some(n) => Repeat::Count(u16::try_from(n - 1).map_err(|_| {
@@ -722,13 +829,13 @@ impl zencodec::encode::EncodeJob for GifEncodeJob {
         // Rejects ICC and unrepresentable CICP now; the rest is checked per frame.
         validate_gif_output_color(self.metadata.as_ref(), self.policy.as_ref())?;
         // Pre-compute limits so they're ready when the encoder is created
-        let base = limits_from_resource(&self.config.limits);
+        let base = limits_from_resource(&config.limits);
         let gif_limits = match self.limits {
             Some(ref job_limits) => merge_resource_limits(&base, job_limits),
             None => base,
         };
         Ok(GifAnimationFrameEncoder {
-            inner_config,
+            config,
             gif_limits,
             canvas_size: self.canvas_size,
             encoder: None,
@@ -789,7 +896,12 @@ impl GifEncoder {
         let limits = self.build_limits();
         let frame = FrameInput::new(w, h, 0, rgba_pixels);
 
-        let data = EncodeRequest::new(&self.config.inner, w, h)
+        let image = ImageCharacteristics::new(w.into(), h.into(), ENCODE_DESCRIPTORS[0].clone());
+        let settings = self
+            .config
+            .encoder_settings(Some(&image))
+            .map_err(|_| GifError::from(zencodec::UnsupportedOperation::Effort))?;
+        let data = EncodeRequest::new(&settings, w, h)
             .limits(&limits)
             .stop(&self.pulse)
             .encode(alloc::vec![frame])
@@ -961,8 +1073,7 @@ fn validate_gif_metadata(
 /// [`with_canvas_size`](zencodec::encode::EncodeJob::with_canvas_size)) or
 /// the first frame's dimensions.
 pub struct GifAnimationFrameEncoder {
-    /// Configuration (owned, passed to the encoder via Cow::Owned).
-    inner_config: EncoderConfig,
+    config: GifEncoderConfig,
     /// Pre-computed zengif limits (built from config + job limits).
     gif_limits: Limits,
     /// Explicit canvas size (if provided before first frame).
@@ -997,13 +1108,22 @@ impl GifAnimationFrameEncoder {
         &mut self,
         frame_w: u16,
         frame_h: u16,
+        frame_count: Option<u32>,
     ) -> Result<&mut crate::encode::Encoder<'static>, At<CodecError>> {
         if self.encoder.is_none() {
             let (w, h) = (frame_w, frame_h);
 
             // Use Cow::Owned so config and limits are owned by the encoder
             // and dropped when it is dropped -- no memory leak.
-            let config = std::borrow::Cow::Owned(self.inner_config.clone());
+            let image = frame_count.map(|count| {
+                ImageCharacteristics::new(w.into(), h.into(), ENCODE_DESCRIPTORS[0].clone())
+                    .with_frame_count(count)
+            });
+            let settings = self
+                .config
+                .encoder_settings(image.as_ref())
+                .map_err(|_| GifError::from(zencodec::UnsupportedOperation::Effort))?;
+            let config = Cow::Owned(settings.into_owned());
             let limits = std::borrow::Cow::Owned(self.gif_limits.clone());
 
             // The job and call pulses enter through add_frame_with_stop and
@@ -1098,7 +1218,7 @@ impl zencodec::encode::AnimationFrameEncoder for GifAnimationFrameEncoder {
         validate_input_spec(&declaration.pixel_format)?;
         validate_gif_metadata(&declaration.pixel_format, self.metadata.as_ref())?;
         let held = self
-            .ensure_encoder(width as u16, height as u16)?
+            .ensure_encoder(width as u16, height as u16, frame_count)?
             .max_held_frames();
         self.canvas_size = Some((width, height));
         self.declared_spec = Some(declaration.pixel_format);
@@ -1171,7 +1291,7 @@ impl GifAnimationFrameEncoder {
         let (rgba, w, h) = pixels_to_gif_rgba(&pixels, &stop, self.gif_limits.max_memory)?;
         let frame = FrameInput::new(w, h, delay_cs, rgba);
 
-        let enc = self.ensure_encoder(w, h)?;
+        let enc = self.ensure_encoder(w, h, None)?;
         enc.add_frame_with_stop(frame, &stop)
             .map_err(CodecError::of)?;
         let total = enc.handed_out() + enc.pending_output().len() as u64;
