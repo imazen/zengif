@@ -13,7 +13,7 @@
 #   inherent methods                           17
 #   struct fields                               5
 #   enum variants                               4
-#   trait roster entries (type × trait)         9
+#   trait roster entries (type × trait)        13
 #   auto-trait-complete types                   3
 #   auto-trait exceptions                       1
 #
@@ -55,11 +55,11 @@ pub fn QuantizrQuantizer::new() -> Self
 
 ## trait impls (5 types)
 
-ColorQuantQuantizer: Default, QuantizerTrait
+ColorQuantQuantizer: Default, Forget, QuantizerTrait
 ComposedFrame: From<(usize, u16, imgref::Img<alloc::vec::Vec<rgb::formats::rgba::Rgba<u8>>>)>
-ImagequantQuantizer: Default, QuantizerTrait
-QuantetteQuantizer: Default, QuantizerTrait
-QuantizrQuantizer: Default, QuantizerTrait
+ImagequantQuantizer: Default, Forget, QuantizerTrait
+QuantetteQuantizer: Default, Forget, QuantizerTrait
+QuantizrQuantizer: Default, Forget, QuantizerTrait
 
 ## auto traits
 

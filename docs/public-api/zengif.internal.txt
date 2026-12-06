@@ -14,7 +14,7 @@
 #   free functions                              2
 #   inherent methods                            9
 #   struct fields                               5
-#   trait roster entries (type × trait)        12
+#   trait roster entries (type × trait)        13
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
@@ -46,7 +46,7 @@ pub InternalParams::use_transparency: core::option::Option<bool>
 ## trait impls (10 types)
 
 DisposalMethod: TrivialClone
-InternalParams: Clone, Debug, Default
+InternalParams: Clone, Debug, Default, Forget
 PaletteStrategy: TrivialClone
 QuantizerBackend: TrivialClone
 Repeat: TrivialClone

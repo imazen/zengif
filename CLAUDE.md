@@ -13,7 +13,7 @@ See [FEEDBACK.md](FEEDBACK.md) for user feedback log.
 - Errors must be traceable in production
 - Animation transparency and disposal must work correctly
 - Round-trip encoding must preserve timing and metadata
-- Output sizes must be reasonable (not bloated like imageflow's current gif output)
+- Output sizes must meet the application's compression requirements
 - WASM/no_std deployment (core types available without std)
 
 ## Quick Commands
@@ -924,3 +924,7 @@ unchanged. The independent fuzz root now selects the same pixel git revision
 as the package root. Native adapter45tests, strict libClippy and all fuzz-target
 compilation pass in an isolated export with the actual committed source pins
 (rc0,18s,peakRSS0.30GiB). Fuzz lock changes only zenpixels source identity.
+
+## zenpixels 0.6 adapter compatibility
+
+The integration cohort pins zenpixels `15c63d81` and zencodec/zenmeta `c03784b1` in both package and fuzz roots. The former `PixelStorage::U8` byte-vector variant is now `Slab::W1` (one-byte allocation alignment), not `W8`. `Rgba` is four u8 fields with alignment one, so its adopted vectors use W1; tight-row compaction retains the allocation and active bytes. The RGB/BGRA conversion loop, metadata provenance and existing strided/animation/cancellation assertions are unchanged.

@@ -1795,7 +1795,7 @@ fn convert_decoded_format(pixels: PixelBuf, target: GifOutput) -> PixelBuf {
         .into_tight_rows()
         .expect("owned GIF RGBA backing")
         .into_parts();
-    let zenpixels::PixelStorage::U8(mut bytes) = parts.storage else {
+    let zenpixels::Slab::W1(mut bytes) = parts.storage else {
         unreachable!("GIF RGBA is backed by bytes");
     };
     match target {
@@ -1811,7 +1811,7 @@ fn convert_decoded_format(pixels: PixelBuf, target: GifOutput) -> PixelBuf {
         GifOutput::Rgba => unreachable!(),
     }
     let format = target.format();
-    parts.storage = zenpixels::PixelStorage::U8(bytes);
+    parts.storage = zenpixels::Slab::W1(bytes);
     parts.stride_bytes = parts.width as usize * format.layout().bytes_per_pixel();
     parts.format = format;
     PixelBuf::from_parts(parts).expect("packed GIF output dimensions")
@@ -2082,22 +2082,16 @@ mod tests {
     #[test]
     fn negotiate_padded_pixels_preserves_samples_and_origin_token() {
         use alloc::sync::Arc;
-        use zenpixels::{ColorOrigin, PixelStorage};
+        use zenpixels::{ColorOrigin, Slab};
         let profile: Arc<[u8]> = Arc::from([1, 2, 3]);
         for preferred in [GifOutput::Rgba, GifOutput::Rgb, GifOutput::Bgra] {
             let mut data = vec![0xEE; 40];
             data[3..11].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
             data[19..27].copy_from_slice(&[9, 10, 11, 12, 13, 14, 15, 16]);
-            let input = PixelBuf::from_storage_parts(
-                PixelStorage::U8(data),
-                3,
-                2,
-                2,
-                16,
-                PixelFormat::RGBA8_SRGB,
-            )
-            .unwrap()
-            .with_origin(ColorOrigin::from_icc(profile.clone()));
+            let input =
+                PixelBuf::from_storage_parts(Slab::W1(data), 3, 2, 2, 16, PixelFormat::RGBA8_SRGB)
+                    .unwrap()
+                    .with_origin(ColorOrigin::from_icc(profile.clone()));
             let before = input.as_view().row(0).as_ptr();
             let target = GifPreferences::new(&[preferred.format()]).select(|| {
                 let view = input.as_view();

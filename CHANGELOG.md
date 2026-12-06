@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### QUEUED BREAKING CHANGES
 
+- **zengif:** use zenpixels 0.6 (`15c63d81`) and the matching zencodec/zenmeta cohort (`c03784b1`). The owned byte-buffer adapter uses `Slab::W1`; pixel conversion and animation algorithms are unchanged.
+
 - GIF's zencodec adapter uses zenpixels 0.5 `PixelFormat`, `PixelView` and `PixelBuf`.
   RGB/gray color must be declared in the active spec. ICC source provenance lives
   on the owner, and retained file metadata is still submitted through the encode job.
