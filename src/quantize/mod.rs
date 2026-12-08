@@ -61,6 +61,13 @@ pub use quantizr_impl::QuantizrQuantizer;
 #[cfg(feature = "zenquant")]
 pub use zenquant_impl::ZenquantQuantizer;
 
+#[cfg(feature = "color_quant")]
+pub(crate) use color_quant_impl::color_quant_sample_factor;
+#[cfg(feature = "zenquant")]
+pub(crate) use zenquant_impl::zenquant_quality;
+
+pub(crate) const ZENQUANT_DEFAULT_SAMPLE_CAP: usize = 131_072;
+
 /// Result of quantizing a single frame.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -390,19 +397,18 @@ impl Quantizer {
         }
     }
 
-    /// Create the backend quantizer instance.
-    pub(crate) fn create_backend(&self) -> Box<dyn QuantizerTrait> {
+    pub(crate) fn backend(&self) -> QuantizerBackend {
         match self {
             #[cfg(feature = "zenquant")]
-            Self::Zenquant { .. } => Box::new(ZenquantQuantizer::new()),
+            Self::Zenquant { .. } => QuantizerBackend::Zenquant,
             #[cfg(feature = "quantette")]
-            Self::Quantette { .. } => Box::new(QuantetteQuantizer::new()),
+            Self::Quantette { .. } => QuantizerBackend::Quantette,
             #[cfg(feature = "quantizr")]
-            Self::Quantizr { .. } => Box::new(QuantizrQuantizer::new()),
+            Self::Quantizr { .. } => QuantizerBackend::Quantizr,
             #[cfg(feature = "imagequant")]
-            Self::Imagequant { .. } => Box::new(ImagequantQuantizer::new()),
+            Self::Imagequant { .. } => QuantizerBackend::Imagequant,
             #[cfg(feature = "color_quant")]
-            Self::ColorQuant { .. } => Box::new(ColorQuantQuantizer::new()),
+            Self::ColorQuant { .. } => QuantizerBackend::ColorQuant,
         }
     }
 }

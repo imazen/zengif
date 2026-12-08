@@ -58,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Resolve GIF encoder operating points through zencodec. Use fixed, adaptive,
+  or native zenquant sampling effort and typed `GifCustomParams` to select
+  palette size, backend, dithering, shared palettes, and frame differencing.
+  GIF exposes one LZW decode tier shared by `Normal` and `Unconstrained`.
+
 - Streaming animation output (zencodec `AnimationFrameEncoder::begin`): GIF writes
   each frame when the next one arrives (its disposal depends on the next display),
   so `begin` reports `streaming(1)`; with a shared palette, frames wait until the
