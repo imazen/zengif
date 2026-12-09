@@ -7,21 +7,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-09
+
+### Highlights
+
+- **Published 0.2/0.6 codec ecosystem:** Adopts published `zencodec 0.2`, `zenmeta 0.1`, `zenpixels 0.6`, `zenquant 0.1.4`, `garb 0.3`, and `linear-srgb 0.7`, removing all git patches.
+- **Operating points & effort control:** Resolves fixed, adaptive, and native `zenquant` sampling effort through `zencodec` operating points with typed `GifCustomParams` for palette size, backend, dithering, shared palettes, and frame differencing.
+- **Streaming animation output:** `AnimationFrameEncoder::begin` supports incremental streaming output (`pending_output` / `consume_output` / `take_output`) that is byte-identical to one-shot encoding.
+- **Zero-copy & in-place pixel adapters:** Uses `zenpixels 0.6` `PixelFormat`, `PixelView`, `PixelBuf`, and in-place swizzle/lane-drop conversion; borrows native RGBA directly from the GIF compositor during animation decode.
+
+### Breaking changes
+
+- `zengif` now requires `zencodec >=0.2.0, <0.3.0` and `zenpixels >=0.6.0, <0.7.0`.
+- `zencodec` jobs implement `with_pulse` and animation methods take `Option<&dyn zencodec::Pulse>` instead of `Option<&dyn Stop>`.
+- RGB/gray color must be declared in the active `PixelFormat`; unsupported or conflicting color/range/alpha interpretation is refused before frame admission.
+
+### Detailed changes (0.7.3 -> 0.8.0)
 
 - Zero-byte buffers use allocator-zeroed storage while preserving allocation policy, memory limits and tracking rollback.
-
-### QUEUED BREAKING CHANGES
-
-- **zengif:** use zenpixels 0.6 (`15c63d81`) and the matching zencodec/zenmeta cohort (`c03784b1`). The owned byte-buffer adapter uses `Slab::W1`; pixel conversion and animation algorithms are unchanged.
-
-- GIF's zencodec adapter uses zenpixels 0.5 `PixelFormat`, `PixelView` and `PixelBuf`.
-  RGB/gray color must be declared in the active spec. ICC source provenance lives
-  on the owner, and retained file metadata is still submitted through the encode job.
-
-- zencodec 0.2 (operation Pulse): the jobs implement `with_pulse`, and the animation methods take
-  `Option<&dyn zencodec::Pulse>` instead of `Option<&dyn Stop>`. zengif requires zencodec `>=0.2.0`
-  (`ade258d0`, `eecf2ce3`).
 
 ### Changed
 
