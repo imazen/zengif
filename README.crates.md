@@ -22,7 +22,7 @@ zengif is a GIF codec built for servers: zero-trust decoding of untrusted upload
 
 ```toml
 [dependencies]
-zengif = "0.7"
+zengif = "0.8"
 ```
 
 ### Decode a GIF
@@ -371,7 +371,7 @@ Auto-selection priority (top to bottom):
 **Default features include AGPL code.** `cargo add zengif` enables `zenquant`, which is AGPL-3.0-or-later. For permissive-only licensing, disable default features and pick a quantizer:
 
 ```toml
-zengif = { version = "0.7", default-features = false, features = ["std", "quantette"] }
+zengif = { version = "0.8", default-features = false, features = ["std", "quantette"] }
 ```
 
 Without *any* quantizer feature, zengif is MIT/Apache-2.0 but encoding requires pre-indexed frames.
@@ -381,7 +381,7 @@ Without *any* quantizer feature, zengif is MIT/Apache-2.0 but encoding requires 
 For WASM or embedded, disable the default `std` feature:
 
 ```toml
-zengif = { version = "0.7", default-features = false }
+zengif = { version = "0.8", default-features = false }
 ```
 
 You get core types (`Rgba`, `Limits`, `GifError`, etc.) but not the codec (decode/encode need
@@ -406,7 +406,7 @@ AGPL-3.0-or-later. The `imagequant` quantizer is GPL-3.0-or-later
 licensing, disable defaults and use `quantette`, `quantizr`, or `color_quant`:
 
 ```toml
-zengif = { version = "0.7", default-features = false, features = ["std", "quantette"] }
+zengif = { version = "0.8", default-features = false, features = ["std", "quantette"] }
 ```
 
 - Apache License 2.0 — [LICENSE-APACHE](https://github.com/imazen/zengif/blob/main/LICENSE-APACHE)
