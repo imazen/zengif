@@ -60,6 +60,7 @@ use crate::types::{Repeat, Rgba};
 // Module declarations
 mod config;
 mod encoder;
+mod fingerprint;
 /// Cross-codec uniformity bundle (`__expert`-gated). Mirrors `zenjpeg`'s
 /// `InternalParams` so external pipelines (calibration sweeps, picker
 /// training) can drive every codec the same way. See
@@ -73,6 +74,9 @@ mod request;
 // Re-exports
 pub use config::EncoderConfig;
 pub use encoder::Encoder;
+pub(crate) use fingerprint::{
+    normalized_float_bits, quantizer_uses_dithering, resolved_fingerprint,
+};
 #[cfg(feature = "__expert")]
 pub use internal_params::InternalParams;
 pub use palette::PaletteStrategy;

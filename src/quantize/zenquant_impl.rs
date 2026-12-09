@@ -6,12 +6,22 @@ use crate::types::Rgba;
 use enough::Stop;
 use whereat::at;
 
+pub(crate) fn zenquant_quality(quality: u8) -> zenquant::Quality {
+    match quality {
+        75.. => zenquant::Quality::Best,
+        40.. => zenquant::Quality::Balanced,
+        _ => zenquant::Quality::Fast,
+    }
+}
+
 /// zenquant-based quantizer.
 ///
 /// Uses the zenquant library for perceptual-quality color quantization.
 /// Produces the best butteraugli/SSIMULACRA2 scores among available backends.
 /// AGPL-3.0-or-later licensed.
 pub struct ZenquantQuantizer {
+    sample_cap: Option<usize>,
+    max_colors: u16,
     /// Cached QuantizeResult for shared palette mode.
     cached_result: Option<zenquant::QuantizeResult>,
     /// Shared palette bytes as committed to the GIF global color table
@@ -26,7 +36,13 @@ pub struct ZenquantQuantizer {
 impl ZenquantQuantizer {
     /// Create a new zenquant-based quantizer.
     pub fn new() -> Self {
+        Self::with_settings(None, 256)
+    }
+
+    pub(crate) fn with_settings(sample_cap: Option<usize>, max_colors: u16) -> Self {
         Self {
+            sample_cap,
+            max_colors,
             cached_result: None,
             shared_palette_bytes: None,
             shared_transparent: None,
@@ -34,19 +50,15 @@ impl ZenquantQuantizer {
     }
 
     /// Build a zenquant config from zengif's QuantizeConfig.
-    fn make_config(config: &QuantizeConfig) -> zenquant::QuantizeConfig {
-        let mut zq = zenquant::QuantizeConfig::new(zenquant::OutputFormat::Gif);
-        // Map quality ranges to zenquant Quality enum
-        zq = if config.quality >= 75 {
-            zq.with_quality(zenquant::Quality::Best)
-        } else if config.quality >= 40 {
-            zq.with_quality(zenquant::Quality::Balanced)
-        } else {
-            zq.with_quality(zenquant::Quality::Fast)
-        };
-        // Map dithering level
-        zq = zq._with_dither_strength(config.dithering);
-        zq
+    fn make_config(&self, config: &QuantizeConfig) -> zenquant::QuantizeConfig {
+        zenquant::QuantizeConfig::new(zenquant::OutputFormat::Gif)
+            .with_max_colors(u32::from(self.max_colors))
+            .with_kmeans_sample_cap(
+                self.sample_cap
+                    .unwrap_or(super::ZENQUANT_DEFAULT_SAMPLE_CAP),
+            )
+            .with_quality(zenquant_quality(config.quality))
+            ._with_dither_strength(config.dithering)
     }
 
     /// Convert zengif Rgba pixels to zenquant RGBA pixels.
@@ -187,7 +199,7 @@ impl QuantizerTrait for ZenquantQuantizer {
         config: &QuantizeConfig,
         stop: &dyn Stop,
     ) -> Result<QuantizedFrame> {
-        let zq_config = Self::make_config(config);
+        let zq_config = self.make_config(config);
         let zq_pixels = Self::convert_pixels(pixels);
 
         let result = zenquant::quantize_rgba_with_stop(
@@ -222,9 +234,9 @@ impl QuantizerTrait for ZenquantQuantizer {
         let needs_transparent = config.use_background
             && (frames.len() > 1 || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
 
-        let mut zq_config = Self::make_config(config);
+        let mut zq_config = self.make_config(config);
         if needs_transparent {
-            zq_config = zq_config.with_max_colors(255);
+            zq_config = zq_config.with_max_colors(u32::from(self.max_colors - 1));
         }
         let sample_indices = compute_sample_indices(frames.len(), config.max_palette_frames);
 
@@ -246,7 +258,7 @@ impl QuantizerTrait for ZenquantQuantizer {
 
         let mut palette_bytes = Self::palette_to_bytes(&result);
         self.shared_transparent = if needs_transparent && result.transparent_index().is_none() {
-            debug_assert!(palette_bytes.len() <= 255 * 3);
+            debug_assert!(palette_bytes.len() < usize::from(self.max_colors) * 3);
             let idx = (palette_bytes.len() / 3) as u8;
             palette_bytes.extend_from_slice(&[0, 0, 0]);
             Some(idx)
@@ -292,7 +304,7 @@ impl QuantizerTrait for ZenquantQuantizer {
             })
         })?;
 
-        let zq_config = Self::make_config(config);
+        let zq_config = self.make_config(config);
         let zq_pixels = Self::convert_pixels(pixels);
 
         let result = match cached.remap_rgba_with_stop(

@@ -58,7 +58,7 @@ imgref-interop = ["imgref"]
 
 [dependencies]
 # Core GIF codec (no_std compatible with alloc)
-gif = { version = "0.14.1", default-features = false }
+gif = { version = "0.14.2", default-features = false }
 
 # Error tracing for production debugging (no_std compatible)
 whereat = { version = "0.1.5", default-features = false }
@@ -74,22 +74,20 @@ thiserror = { version = "2.0.21", default-features = false }
 
 # Shared codec traits (required, always-on; std-only glue gated on `std`)
 zencodec = { version = ">=0.2.0, <0.3.0", default-features = false }
-zenmeta = { version = "0.1.0", default-features = false, optional = true }
+zenmeta = { version = "0.1", default-features = false, optional = true }
 
 # Node definitions (optional)
 # zennode = { path = "../zennode/zennode", optional = true, default-features = false, features = ["derive"] }
-zenpixels = { version = ">=0.5.0, <0.6.0", default-features = false }
-linear-srgb = { version = "0.6.14", optional = true }
-garb = { version = "0.2.8", default-features = false, optional = true }
+zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
+linear-srgb = { version = "0.7.1", optional = true }
+garb = { version = "0.3.0", default-features = false, optional = true }
 
 # Color quantization backends (optional)
 imagequant = { version = "4.4.1", optional = true }
 quantizr = { version = "1.4.3", optional = true }
-# Pin the unreleased cancellation APIs so standalone and downstream builds
-# resolve the same implementation without a sibling checkout.
-zenquant = { git = "https://github.com/imazen/zenquant", rev = "54da0ca519690672a545e05ffbbcd808bc0fd8cf", version = "0.1.4", optional = true, default-features = false, features = ["std"] }
+zenquant = { version = "0.1.4", optional = true, default-features = false, features = ["std"] }
 quantette = { version = "0.6.0", optional = true, default-features = false, features = ["kmeans", "std"] }
-color_quant = { version = "1.1.0", optional = true }
+color_quant = { version = "2.0.0", optional = true }
 
 # RGB/imgref ecosystem interop (optional)
 rgb = "0.8.53"
@@ -98,15 +96,14 @@ imgref = { version = "1.12.3", optional = true }
 [dev-dependencies]
 # Testing
 # zencodec-testkit: companion crate providing conformance checks
-# (e.g. `check_decode_truncation_series`). The root patch keeps it and the
-# codec on one zencodec, so they share one set of traits.
+# (e.g. `check_decode_truncation_series`).
 zencodec-testkit = ">=0.2.0, <0.3.0"
 # Build and parse standards-compliant ICC fixtures without a binary test asset.
 moxcms = { version = "0.9.2", default-features = false }
 almost-enough = "0.4.5"
 zenutils-fuzz = "0.1.0"
 imgref = "1.12.3"
-codec-corpus = "1.0.3"
+codec-corpus = "1.1.0"
 archmage = { version = "0.9.33", features = ["std", "testable_dispatch"] }
 # LZW oracle for the inventory tests: the same LZW implementation used by gif
 weezl = "0.2.1"
@@ -185,11 +182,3 @@ required-features = ["std"]
 [[bench]]
 name = "expand_palette"
 harness = false
-
-[patch.crates-io]
-# Keep the unpublished pixel and codec families on the same integration cohort.
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
-garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
-zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }

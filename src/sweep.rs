@@ -43,7 +43,10 @@ use alloc::{
 #[cfg(feature = "std")]
 use std::collections::BTreeMap;
 
-use crate::encode::EncoderConfig;
+use zencodec::encode::{EncodeParams, EncodeParamsError, EncoderConfig as _};
+use zencodec::estimate::ImageCharacteristics;
+
+use crate::encode::{EncoderConfig, quantizer_uses_dithering, resolved_fingerprint};
 use crate::quantize::{Quantizer, QuantizerBackend};
 
 /// One still-image encode variant with its resolved quality.
@@ -63,7 +66,7 @@ impl SweepVariant {
     /// structurally inapplicable, never silently inert).
     #[must_use]
     pub fn dithering_applies(backend: QuantizerBackend) -> bool {
-        !matches!(backend, QuantizerBackend::ColorQuant)
+        quantizer_uses_dithering(backend)
     }
 
     /// Build the encoder config (still-image settings pinned: no
@@ -114,12 +117,47 @@ impl SweepVariant {
         }
     }
 
+    /// Resolve standard and GIF-specific parameters over this variant.
+    ///
+    /// The image supplies the geometry for adaptive effort. The returned
+    /// settings can be passed to the native encoder or to [`fingerprint`].
+    pub fn resolve(
+        &self,
+        params: &EncodeParams,
+        image: &ImageCharacteristics,
+    ) -> Result<EncoderConfig, EncodeParamsError> {
+        let mut config = crate::GifEncoderConfig::new();
+        *config.inner_mut() = self.build();
+        let config = config.try_with_params(params)?;
+        Ok(config.encoder_settings(Some(image))?.into_owned())
+    }
+
+    /// Build native settings with the expert bundle applied over this cell.
+    ///
+    /// An explicit preference series replaces the cell's hard backend
+    /// selection. [`fingerprint`] reflects the backend the series selects.
+    #[cfg(feature = "__expert")]
+    #[must_use]
+    pub fn build_with_internal_params(&self, params: crate::InternalParams) -> EncoderConfig {
+        let mut config = self.build();
+        if params.quantizer_preference.is_some() {
+            config.quantizer = None;
+        }
+        config.with_internal_params(params)
+    }
+
     fn base_id(&self) -> String {
         let mut s = format!("gif-{}", backend_token(self.backend));
         if Self::dithering_applies(self.backend) && self.dithering != 0.5 {
             s.push_str(&format!("-d{}", self.dithering));
         }
         s
+    }
+}
+
+impl From<&SweepVariant> for EncoderConfig {
+    fn from(variant: &SweepVariant) -> Self {
+        variant.build()
     }
 }
 
@@ -213,26 +251,24 @@ pub fn variant_from_cell_id(id: &str) -> Result<SweepVariant, String> {
     Ok(SweepVariant { quality, ..v })
 }
 
-/// Byte-identity fingerprint over resolved state. Every field hashed
-/// (all three knobs are metric-class — no exclusions to prove wrong);
-/// the pinned still-image settings ride implicitly via `build()`.
+/// Fingerprint the native settings of a sweep variant or a resolved config.
+///
+/// Compare digests for the same input and encode job. A plain
+/// [`SweepVariant`] uses its built-in still settings. Use [`SweepVariant::resolve`]
+/// for requests with adaptive effort or custom GIF parameters. Equivalent
+/// backend settings share a digest, including native quality buckets.
+///
+/// # Panics
+///
+/// Panics if the variant names an uncompiled backend or the native config
+/// has a preference series with no compiled backend.
 #[must_use]
-pub fn fingerprint(variant: &SweepVariant) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let mut write = |b: u8| {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    write(variant.backend as u8);
-    write(variant.quality);
-    if SweepVariant::dithering_applies(variant.backend) {
-        for b in variant.dithering.to_bits().to_le_bytes() {
-            write(b);
-        }
-    } else {
-        write(0xFF); // dithering structurally inapplicable
-    }
-    h
+pub fn fingerprint(variant: impl Into<EncoderConfig>) -> u64 {
+    let config = variant.into();
+    let backend = config
+        .resolve_quantizer_backend()
+        .expect("sweep variants require a compiled quantizer backend");
+    resolved_fingerprint(&config, backend)
 }
 
 /// Ordinal compute cost of a variant (`0` = cheapest). A picker or a
@@ -529,8 +565,8 @@ mod tests {
                 for id in core::iter::once(&cell.id).chain(cell.aliases.iter()) {
                     let v = variant_from_cell_id(id).unwrap_or_else(|e| panic!("{id}: {e}"));
                     assert_eq!(fingerprint(&v), cell.fingerprint, "drift for {id}");
+                    checked += 1;
                 }
-                checked += 1;
             }
         }
         assert!(checked > 20, "coverage thin: {checked}");

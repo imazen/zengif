@@ -78,12 +78,7 @@ fn unsupported_color_and_alpha_are_rejected_before_admission() {
             1,
             PixelFormat::new(
                 SampleLayout::RGBA8,
-                ColorSpace::Icc {
-                    profile: srgb_icc,
-                    color_channels: 3,
-                    alpha: AlphaMode::Straight,
-                    intent: RenderingIntent::default(),
-                },
+                ColorSpace::icc(srgb_icc, 3, AlphaMode::Straight, RenderingIntent::default()),
             )
             .unwrap(),
         )

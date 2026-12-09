@@ -17,7 +17,7 @@
   </picture>
 </a>
 
-zengif is a GIF codec built for servers: zero-trust decoding of untrusted uploads, bounded and tracked memory, cooperative cancellation, frame-by-frame streaming, and complete animation support (every disposal method, transparency, timing, and loop count). Pure Rust, `#![forbid(unsafe_code)]`, `no_std`-compatible (core types without `std`), built on the well-maintained [`gif`](https://crates.io/crates/gif) crate.
+Pure-Rust GIF encoder and decoder built for server workloads, with memory bounds, cooperative cancellation, frame-by-frame streaming, and complete animation compositing. Supports untrusted uploads, transparency, disposal methods, palette quantization, and codec-trait integration.
 
 > **Licensing note:** The default features include `zenquant` (AGPL-3.0-or-later).
 > A plain `cargo add zengif` pulls in AGPL-licensed code. For MIT/Apache-2.0-only
