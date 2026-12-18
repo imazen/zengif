@@ -1,148 +1,68 @@
-#![forbid(unsafe_code)]
-//! # GIF en- and decoding library [![Build Status](https://github.com/image-rs/image-gif/workflows/Rust%20CI/badge.svg)](https://github.com/image-rs/image-gif/actions)
-//!
-//! GIF en- and decoder written in Rust ([API Documentation](https://docs.rs/gif)).
-//!
-//! # GIF encoding and decoding library
-//!
-//! This library provides all functions necessary to de- and encode GIF files.
-//!
-//! ## High level interface
-//!
-//! The high level interface consists of the two types
-//! [`Encoder`](struct.Encoder.html) and [`Decoder`](struct.Decoder.html).
-//!
-//! ### Decoding GIF files
-//!
-//! ```rust
-//! // Open the file
-//! use std::fs::File;
-//! let mut decoder = gif::DecodeOptions::new();
-//! // Configure the decoder such that it will expand the image to RGBA.
-//! decoder.set_color_output(gif::ColorOutput::RGBA);
-//! // Read the file header
-//! let file = File::open("tests/samples/sample_1.gif").unwrap();
-//! let mut decoder = decoder.read_info(file).unwrap();
-//! while let Some(frame) = decoder.read_next_frame().unwrap() {
-//!     // Process every frame
-//! }
-//! ```
-//!
-//!
-//!
-//! ### Encoding GIF files
-//!
-//! The encoder can be used so save simple computer generated images:
-//!
-//! ```rust
-//! use gif::{Frame, Encoder, Repeat};
-//! use std::fs::File;
-//! use std::borrow::Cow;
-//!
-//! let color_map = &[0xFF, 0xFF, 0xFF, 0, 0, 0];
-//! let (width, height) = (6, 6);
-//! let mut beacon_states = [[
-//!     0, 0, 0, 0, 0, 0,
-//!     0, 1, 1, 0, 0, 0,
-//!     0, 1, 1, 0, 0, 0,
-//!     0, 0, 0, 1, 1, 0,
-//!     0, 0, 0, 1, 1, 0,
-//!     0, 0, 0, 0, 0, 0,
-//! ], [
-//!     0, 0, 0, 0, 0, 0,
-//!     0, 1, 1, 0, 0, 0,
-//!     0, 1, 0, 0, 0, 0,
-//!     0, 0, 0, 0, 1, 0,
-//!     0, 0, 0, 1, 1, 0,
-//!     0, 0, 0, 0, 0, 0,
-//! ]];
-//! let mut image = File::create("tests/samples/beacon.gif").unwrap();;
-//! let mut encoder = Encoder::new(&mut image, width, height, color_map).unwrap();
-//! encoder.set_repeat(Repeat::Infinite).unwrap();
-//! for state in &beacon_states {
-//!     let mut frame = Frame::default();
-//!     frame.width = width;
-//!     frame.height = height;
-//!     frame.buffer = Cow::Borrowed(&*state);
-//!     encoder.write_frame(&frame).unwrap();
-//! }
-//! ```
-//!
-//! [`Frame::from_*`](struct.Frame.html) can be used to convert a true color image to a paletted
-//! image with a maximum of 256 colors:
-//!
-//! ```rust
-//! # #[cfg(feature = "color_quant")] {
-//! use std::fs::File;
-//!
-//! // Get pixel data from some source
-//! let mut pixels: Vec<u8> = vec![0; 30_000];
-//! // Create frame from data
-//! let frame = gif::Frame::from_rgb(100, 100, &mut *pixels);
-//! // Create encoder
-//! let mut image = File::create("target/indexed_color.gif").unwrap();
-//! let mut encoder = gif::Encoder::new(&mut image, frame.width, frame.height, &[]).unwrap();
-//! // Write frame to file
-//! encoder.write_frame(&frame).unwrap();
-//! # }
-//! ```
-
-// TODO: make this compile
-// ```rust
-// use gif::{Frame, Encoder};
-// use std::fs::File;
-// let color_map = &[0, 0, 0, 0xFF, 0xFF, 0xFF];
-// let mut frame = Frame::default();
-// // Generate checkerboard lattice
-// for (i, j) in (0..10).zip(0..10) {
-//     frame.buffer.push(if (i * j) % 2 == 0 {
-//         1
-//     } else {
-//         0
-//     })
-// }
-// # (|| {
-// {
-// let mut file = File::create("test.gif")?;
-// let mut encoder = Encoder::new(&mut file, 100, 100);
-// encoder.write_global_palette(color_map)?.write_frame(&frame)
-// }
-// # })().unwrap();
-// ```
-#![deny(missing_docs)]
-#![cfg(feature = "std")]
-#![allow(unknown_lints)] // Certain lints only apply to later versions of Rust
-#![allow(clippy::manual_range_contains)]
-#![allow(clippy::new_without_default)]
-#![deny(clippy::alloc_instead_of_core)]
-#![deny(clippy::std_instead_of_alloc)]
-#![deny(clippy::std_instead_of_core)]
-#![no_std]
-
-#[macro_use]
-extern crate alloc;
-extern crate std;
+//! Private GIF parser and writer from image-rs/image-gif.
+#![allow(dead_code, unused_imports)] // Retain the upstream implementation for straightforward updates.
+#![allow(clippy::manual_range_contains, clippy::new_without_default)]
 
 mod common;
+#[cfg(feature = "std")]
 mod encoder;
 mod reader;
+#[cfg(feature = "std")]
 mod traits;
 
-pub use crate::common::{AnyExtension, DisposalMethod, Extension, Frame};
+pub use crate::gif::common::{AnyExtension, DisposalMethod, Extension, Frame};
 
-pub use crate::reader::{ColorOutput, MemoryLimit};
-pub use crate::reader::{DecodeOptions, Decoder, Version};
-pub use crate::reader::{DecodingError, DecodingFormatError};
+pub use crate::gif::reader::DecodeOptions;
+#[cfg(feature = "std")]
+pub use crate::gif::reader::Decoder;
+pub use crate::gif::reader::DecodingError;
+pub use crate::gif::reader::MemoryLimit;
 
-pub use crate::encoder::{Encoder, EncodingError, EncodingFormatError, ExtensionData, Repeat};
+#[cfg(feature = "std")]
+pub use crate::gif::encoder::{Encoder, EncodingError, ExtensionData, Repeat};
+
+// NETSCAPE takes precedence when a file contains both loop extensions.
+pub(crate) fn loop_extension_priority(identifier: &[u8]) -> u8 {
+    match identifier {
+        b"NETSCAPE2.0" => 2,
+        b"ANIMEXTS1.0" => 1,
+        _ => 0,
+    }
+}
 
 /// Low-level, advanced decoder. Prefer [`Decoder`] instead, which can stream frames too.
 pub mod streaming_decoder {
-    pub use crate::common::Block;
-    pub use crate::reader::{Decoded, FrameDataType, FrameDecoder, OutputBuffer, StreamingDecoder};
+    #[cfg(test)]
+    pub use crate::gif::reader::{Decoded, OutputBuffer, StreamingDecoder};
 }
 
-// Provides the README.md as doc, to ensure the example works!
-#[cfg(all(doctest, feature = "color_quant"))]
-#[doc = include_str!("../README.md")]
-mod _readme {}
+#[cfg(test)]
+mod tests {
+    use super::streaming_decoder::{Decoded, OutputBuffer, StreamingDecoder};
+
+    #[test]
+    fn alloc_parser_decodes_interlaced_indices_from_single_byte_chunks() {
+        let gif = b"GIF89a\x02\0\x06\0\x81\0\0\0\0\0\xff\0\0\0\xff\0\0\0\xff\x2c\0\0\0\0\x02\0\x06\0\x40\x02\x05\x8c\x71\x22\x08\x05\0\x3b";
+        let mut decoder = StreamingDecoder::new();
+        let mut indices = [0; 12];
+        let mut input_at = 0;
+        let mut output_at = 0;
+        for _ in 0..gif.len() + indices.len() + 16 {
+            let input = &gif[input_at..input_at + 1];
+            let mut output = OutputBuffer::Slice(&mut indices[output_at..]);
+            let (consumed, event) = decoder.update(input, &mut output).unwrap();
+            input_at += consumed;
+            match event {
+                Decoded::FrameMetadata => assert!(decoder.current_frame().interlaced),
+                Decoded::PixelBytes(n) => output_at += n.get(),
+                Decoded::DataEnd => {
+                    assert_eq!(output_at, indices.len());
+                    // The parser emits GIF pass order. The frame converter deinterlaces.
+                    assert_eq!(indices, [1, 1, 1, 0, 1, 1, 0, 2, 2, 0, 1, 0]);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("GIF parser did not complete the frame");
+    }
+}

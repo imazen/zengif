@@ -451,7 +451,6 @@ fn n7_interlaced_multirow_differential_and_tail_invariance() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(4000);
     let mut rng = Rng(0x005E_ED0F_1234);
-    let mut unsafe_interlaced = 0usize;
     let (mut ok_ok, mut bad_bad, mut safe, mut unsafe_, mut tails, mut tail_changed) =
         (0, 0, 0, 0, 0, 0);
     let mut notes = Vec::new();
@@ -520,9 +519,6 @@ fn n7_interlaced_multirow_differential_and_tail_invariance() {
             (false, true) => safe += 1,
             (true, false) => {
                 unsafe_ += 1;
-                if interlaced {
-                    unsafe_interlaced += 1;
-                }
                 if notes.len() < 5 {
                     notes.push(format!("it {it}: min {min} {w}x{hh} interlaced {interlaced} kind {kind}: walker {:?}, decoder {:?}\nGIF {:02x?}", head.disposition(), out.as_ref().err().map(|e| e.to_string()), &g[13+768..]));
                 }
@@ -572,14 +568,7 @@ fn n7_interlaced_multirow_differential_and_tail_invariance() {
     for n in &notes {
         println!("  {n}");
     }
-    // Non-interlaced frames: the walker and the decoder agree. Interlaced frames
-    // are decoded row by row, which drives weezl through a call pattern the walk
-    // does not model; on rare streams (including weezl-encoded ones with data
-    // appended) the decoder reports "image truncated" where a whole-frame decode
-    // succeeds. That divergence is open and awaiting a decision (see the round-4
-    // report and zengif issue 26), so it is counted and printed here, not asserted.
-    println!("interlaced walker-ok/decoder-fails: {unsafe_interlaced}");
-    assert_eq!(unsafe_ - unsafe_interlaced, 0);
+    assert_eq!(unsafe_, 0);
     assert_eq!(tail_changed, 0);
 }
 
@@ -676,10 +665,9 @@ fn animation_duration_limit_fails_the_crossing_frame() {
     assert_eq!(part_at(&i, f3 as u64).disposition(), D::Skipped, "{i}");
 }
 
-/// Known limitation, stated on the part: interlaced image data says the gif
-/// crate's row-by-row reads can fail a stream the walk accepts.
+/// Only interlaced image data describes the decoder's row order.
 #[test]
-fn interlaced_image_data_names_the_limitation() {
+fn interlaced_image_data_describes_row_order() {
     let mut g = screen(1, 1);
     g.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0x40]);
     let at = g.len();
@@ -687,14 +675,17 @@ fn interlaced_image_data_names_the_limitation() {
     g.push(0x3B);
     let i = inv(&g);
     let d = part_at(&i, at as u64).detail().map(str::to_owned).unwrap();
-    assert!(d.contains("row-by-row reads can fail"), "{d}");
+    assert!(
+        d.contains("interlaced: the decoder reads image data row by row"),
+        "{d}"
+    );
     let mut flat = g.clone();
     flat[at - 1] = 0;
     let d = part_at(&inv(&flat), at as u64)
         .detail()
         .map(str::to_owned)
         .unwrap();
-    assert!(!d.contains("row-by-row"), "{d}");
+    assert!(!d.contains("row by row"), "{d}");
 }
 
 // ── round 5 ──────────────────────────────────────────────────────────

@@ -3,6 +3,9 @@
 #[cfg(not(feature = "std"))]
 use alloc::{string::String, vec::Vec};
 
+#[cfg(feature = "std")]
+use crate::gif;
+
 use bytemuck::{Pod, Zeroable};
 use core::fmt;
 
@@ -181,8 +184,8 @@ impl DisposalMethod {
 
 // gif crate's DisposalMethod is only available with std feature
 #[cfg(feature = "std")]
-impl From<gif::DisposalMethod> for DisposalMethod {
-    fn from(d: gif::DisposalMethod) -> Self {
+impl DisposalMethod {
+    pub(crate) fn from_gif(d: gif::DisposalMethod) -> Self {
         match d {
             gif::DisposalMethod::Any => Self::Unspecified,
             gif::DisposalMethod::Keep => Self::Keep,
@@ -214,8 +217,8 @@ pub enum Repeat {
 
 // gif crate's Repeat is only available with std feature
 #[cfg(feature = "std")]
-impl From<gif::Repeat> for Repeat {
-    fn from(r: gif::Repeat) -> Self {
+impl Repeat {
+    pub(crate) fn from_gif(r: gif::Repeat) -> Self {
         match r {
             gif::Repeat::Finite(0) => Self::Once,
             gif::Repeat::Finite(n) => Self::Count(n),
@@ -598,7 +601,7 @@ pub struct Metadata {
     /// Total number of frames.
     pub frame_count: usize,
 
-    /// Comments embedded in the GIF.
+    /// Complete comment extensions decoded as UTF-8 with replacement for invalid bytes.
     pub comments: Vec<String>,
 
     /// Pixel aspect ratio from the logical screen descriptor.
@@ -608,11 +611,6 @@ pub struct Metadata {
     ///
     /// In practice, nearly all GIF files use square pixels (byte = 0).
     pub pixel_aspect_ratio: Option<f32>,
-    // NOTE: GIF also supports Plain Text Extension (0x01) and arbitrary Application
-    // Extensions (0xFF). The underlying `gif` crate (0.14) parses NETSCAPE, XMP, and
-    // ICC application extensions internally but does not expose raw extension data or
-    // plain text blocks through its high-level Decoder API. Surfacing these would
-    // require either patches to the gif crate or a custom low-level parser.
 }
 
 impl Metadata {
@@ -810,9 +808,9 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn repeat_conversion() {
-        assert_eq!(Repeat::from(gif::Repeat::Infinite), Repeat::Infinite);
-        assert_eq!(Repeat::from(gif::Repeat::Finite(0)), Repeat::Once);
-        assert_eq!(Repeat::from(gif::Repeat::Finite(5)), Repeat::Count(5));
+        assert_eq!(Repeat::from_gif(gif::Repeat::Infinite), Repeat::Infinite);
+        assert_eq!(Repeat::from_gif(gif::Repeat::Finite(0)), Repeat::Once);
+        assert_eq!(Repeat::from_gif(gif::Repeat::Finite(5)), Repeat::Count(5));
     }
 
     #[test]

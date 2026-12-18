@@ -6,29 +6,29 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zengif.txt 537 lines (supported surface) | zengif.features.txt 37 added (features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,std,zenquant) | zengif.internal.txt 29 lines (18 hidden + 20 excluded-feature)
+# files: zengif.txt 547 lines (supported surface) | zengif.features.txt 37 added (features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,std,zenquant) | zengif.internal.txt 36 lines (24 hidden + 20 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        49
+#   pub types (struct/enum/trait/alias)        50
 #   pub consts/statics                          7
 #   free functions                             19
-#   inherent methods                          165
+#   inherent methods                          181
 #   struct fields                             164
 #   enum variants                              64
 #   re-exports                                  2
-#   trait roster entries (type × trait)       180
-#   auto-trait-complete types                  34
+#   trait roster entries (type × trait)       138
+#   auto-trait-complete types                  35
 #   auto-trait exceptions                      11
 #
 # per-module pub lines:
-#   (root)                          376
+#   (root)                          392
 #   detect                           35
 #   heuristics                       30
-#   sweep                            33
+#   sweep                            34
 
-## items (474 lines)
+## items (491 lines)
 
 pub mod zengif
 pub use Stop
@@ -128,9 +128,10 @@ pub sweep::SweepVariant::dithering: f32
 pub sweep::SweepVariant::quality: u8
 pub fn sweep::SweepVariant::build(&self) -> EncoderConfig
 pub fn sweep::SweepVariant::dithering_applies(QuantizerBackend) -> bool
+pub fn sweep::SweepVariant::resolve(&self, &zencodec::traits::encoding::EncodeParams, &zencodec::estimate::ImageCharacteristics) -> core::result::Result<EncoderConfig, zencodec::operating_point::EncodeParamsError>
 pub fn sweep::compiled_backends() -> alloc::vec::Vec<QuantizerBackend>
 pub fn sweep::compute_tier(&sweep::SweepVariant) -> u8
-pub fn sweep::fingerprint(&sweep::SweepVariant) -> u64
+pub fn sweep::fingerprint(impl core::convert::Into<EncoderConfig>) -> u64
 pub fn sweep::plan(&sweep::SweepAxes, &sweep::QualityGrid) -> sweep::SweepPlan
 pub fn sweep::plan_constrained(&sweep::SweepAxes, &sweep::QualityGrid, core::option::Option<u8>, core::option::Option<u8>) -> sweep::SweepPlan
 pub fn sweep::variant_from_cell_id(&str) -> core::result::Result<sweep::SweepVariant, alloc::string::String>
@@ -253,7 +254,7 @@ pub fn ComposedFrame::get_pixel(&self, u16, u16) -> core::option::Option<Rgba>
 pub fn ComposedFrame::new(usize, u16, u16, u16, alloc::vec::Vec<Rgba>) -> Self
 pub fn ComposedFrame::pixel_count(&self) -> usize
 pub fn ComposedFrame::with_palette(usize, u16, u16, u16, alloc::vec::Vec<Rgba>, Palette) -> Self
-pub struct Decoder<'a, R: alloc::io::read::Read>
+pub struct Decoder<'a, R: std::io::Read>
 pub fn Decoder<'a, R>::decode_all(&mut self) -> Result<alloc::vec::Vec<ComposedFrame>>
 pub fn Decoder<'a, R>::frame_index(&self) -> usize
 pub fn Decoder<'a, R>::frames(self) -> FrameIterator<'a, R>
@@ -268,12 +269,12 @@ pub fn Decoder<'a, R>::repeat(&self) -> Repeat
 pub fn Decoder<'a, R>::stats(&self) -> &Stats
 pub fn Decoder<'a, R>::width(&self) -> u16
 pub fn Decoder<'a, R>::with_next_frame<F, T>(&mut self, F) -> Result<core::option::Option<T>> where F: core::ops::function::FnOnce(usize, u16, &[Rgba]) -> T
-pub fn Decoder<'static, R>::with_owned_stop(R, Limits, alloc::rcs::arc::Arc<dyn enough::Stop>) -> Result<Self>
+pub fn Decoder<'static, R>::with_owned_stop(R, Limits, alloc::sync::Arc<dyn enough::Stop>) -> Result<Self>
 pub struct EncodeRequest<'a>
 pub fn EncodeRequest<'a>::build(self) -> Result<Encoder<'a>>
 pub fn EncodeRequest<'a>::encode(self, alloc::vec::Vec<FrameInput>) -> Result<alloc::vec::Vec<u8>>
 pub fn EncodeRequest<'a>::encode_into(self, alloc::vec::Vec<FrameInput>, &mut alloc::vec::Vec<u8>) -> Result<()>
-pub fn EncodeRequest<'a>::encode_to<W: core::io::write::Write>(self, alloc::vec::Vec<FrameInput>, W) -> Result<()>
+pub fn EncodeRequest<'a>::encode_to<W: std::io::Write>(self, alloc::vec::Vec<FrameInput>, W) -> Result<()>
 pub fn EncodeRequest<'a>::limits(self, &'a Limits) -> Self
 pub fn EncodeRequest<'a>::new(&'a EncoderConfig, u16, u16) -> Self
 pub fn EncodeRequest<'a>::stop(self, &'a dyn enough::Stop) -> Self
@@ -326,9 +327,25 @@ pub FrameInput::width: u16
 pub fn FrameInput::from_bytes(u16, u16, u16, &[u8]) -> Self
 pub fn FrameInput::new(u16, u16, u16, alloc::vec::Vec<Rgba>) -> Self
 pub fn FrameInput::with_palette(u16, u16, u16, alloc::vec::Vec<Rgba>, Palette) -> Self
-pub struct FrameIterator<'a, R: alloc::io::read::Read>
+pub struct FrameIterator<'a, R: std::io::Read>
 pub struct GifAnimationFrameDecoder
 pub struct GifAnimationFrameEncoder
+#[non_exhaustive] pub struct GifCustomParams
+pub fn GifCustomParams::dithering(&self) -> core::option::Option<f32>
+pub fn GifCustomParams::kmeans_sample_cap(&self) -> core::option::Option<i32>
+pub fn GifCustomParams::lossy_tolerance(&self) -> core::option::Option<u8>
+pub fn GifCustomParams::max_colors(&self) -> core::option::Option<u16>
+pub fn GifCustomParams::new() -> Self
+pub fn GifCustomParams::quantizer(&self) -> core::option::Option<QuantizerBackend>
+pub fn GifCustomParams::shared_palette(&self) -> core::option::Option<bool>
+pub fn GifCustomParams::use_transparency(&self) -> core::option::Option<bool>
+pub fn GifCustomParams::with_dithering(self, f32) -> Self
+pub fn GifCustomParams::with_kmeans_sample_cap(self, i32) -> Self
+pub fn GifCustomParams::with_lossy_tolerance(self, u8) -> Self
+pub fn GifCustomParams::with_max_colors(self, u16) -> Self
+pub fn GifCustomParams::with_quantizer(self, QuantizerBackend) -> Self
+pub fn GifCustomParams::with_shared_palette(self, bool) -> Self
+pub fn GifCustomParams::with_transparency(self, bool) -> Self
 pub struct GifDecodeJob
 pub struct GifDecoder<'a>
 pub struct GifDecoderConfig
@@ -505,63 +522,56 @@ pub type DecodeError = GifError
 pub type EncodeError = GifError
 pub type Result<T> = core::result::Result<T, whereat::at::At<GifError>>
 
-## trait impls (51 types)
+## trait impls (44 types)
 
-ComposedFrame: Clone, Debug, Forget
-Decoder<'a, R>: Forget
-DisposalMethod: Clone, Copy, Debug, Default, Eq, Forget, From<gif::common::DisposalMethod>, PartialEq
-EncodeRequest<'a>: Forget
-Encoder<'a>: Forget
-EncoderConfig: Clone, Debug, Forget
-FrameInput: Clone, Debug, Forget
+ComposedFrame: Clone, Debug
+DisposalMethod: Clone, Copy, Debug, Default, Eq, PartialEq
+EncoderConfig: Clone, Debug, From<&sweep::SweepVariant>
+FrameInput: Clone, Debug
 FrameIterator<'_, R>: Iterator
-FrameIterator<'a, R>: Forget
-GifAnimationFrameDecoder: Forget, zencodec::traits::decoder::AnimationFrameDecoder
-GifAnimationFrameEncoder: Forget, zencodec::traits::encoder::AnimationFrameEncoder
-GifDecodeJob: Forget, zencodec::traits::decoding::DecodeJob<'a>
+GifAnimationFrameDecoder: zencodec::traits::decoder::AnimationFrameDecoder
+GifAnimationFrameEncoder: zencodec::traits::encoder::AnimationFrameEncoder
+GifCustomParams: Clone, Debug, Default, Eq, PartialEq, zencodec::operating_point::CustomCodecParams
+GifDecodeJob: zencodec::traits::decoding::DecodeJob<'a>
 GifDecoder<'_>: zencodec::traits::decoder::Decode
-GifDecoder<'a>: Forget
-GifDecoderConfig: Clone, Debug, Default, Forget, zencodec::traits::decoding::DecoderConfig
-GifEncodeJob: Forget, zencodec::traits::encoding::EncodeJob
-GifEncoder: Forget, zencodec::traits::encoder::Encoder
-GifEncoderConfig: Clone, Debug, Default, Forget, zencodec::traits::encoding::EncoderConfig
-GifError: Debug, Display, Error, Forget, From<core::io::error::Error>, From<enough::reason::StopReason>, From<gif::encoder::EncodingError>, From<gif::reader::decoder::DecodingError>, From<zencodec::capabilities::UnsupportedOperation>, zencodec::error::CategorizedError
-Limits: Clone, Debug, Default, Forget
-Metadata: Clone, Debug, Default, Forget
-Palette: Clone, Debug, Default, Forget
-PaletteStrategy: Clone, Copy, Debug, Default, Eq, Forget, PartialEq
-QuantizeConfig: Clone, Debug, Default, Forget
-QuantizedFrame: Clone, Debug, Forget
-Quantizer: Clone, Debug, Default, Forget
-QuantizerBackend: Clone, Copy, Debug, Default, Eq, Forget, PartialEq
-RawFrame: Clone, Debug, Forget
-Repeat: Clone, Copy, Debug, Default, Eq, Forget, From<gif::encoder::Repeat>, PartialEq
-Rgba: Clone, Copy, Debug, Default, Eq, Forget, From<rgb::formats::rgb::Rgb<u8>>, From<rgb::formats::rgba::Rgba<u8>>, PartialEq, bytemuck::pod::Pod, bytemuck::zeroable::Zeroable
-Screen: Forget
-ScreenBuilder: Forget
-Stats: Debug, Default, Forget
-StatsSnapshot: Clone, Copy, Debug, Display, Eq, Forget, PartialEq
+GifDecoderConfig: Clone, Debug, Default, zencodec::traits::decoding::DecoderConfig
+GifEncodeJob: zencodec::traits::encoding::EncodeJob
+GifEncoder: zencodec::traits::encoder::Encoder
+GifEncoderConfig: Clone, Debug, Default, zencodec::traits::encoding::EncoderConfig
+GifError: Debug, Display, Error, From<enough::reason::StopReason>, From<std::io::error::Error>, From<zencodec::capabilities::UnsupportedOperation>, zencodec::error::CategorizedError
+Limits: Clone, Debug, Default
+Metadata: Clone, Debug, Default
+Palette: Clone, Debug, Default
+PaletteStrategy: Clone, Copy, Debug, Default, Eq, PartialEq
+QuantizeConfig: Clone, Debug, Default
+QuantizedFrame: Clone, Debug
+Quantizer: Clone, Debug, Default
+QuantizerBackend: Clone, Copy, Debug, Default, Eq, PartialEq
+RawFrame: Clone, Debug
+Repeat: Clone, Copy, Debug, Default, Eq, PartialEq
+Rgba: Clone, Copy, Debug, Default, Eq, From<rgb::formats::rgb::Rgb<u8>>, From<rgb::formats::rgba::Rgba<u8>>, PartialEq, bytemuck::pod::Pod, bytemuck::zeroable::Zeroable
+Stats: Debug, Default
+StatsSnapshot: Clone, Copy, Debug, Display, Eq, PartialEq
 TrackedAlloc<'_>: Drop
-TrackedAlloc<'a>: Forget
-ZenquantQuantizer: Default, Forget, QuantizerTrait
-detect::FormatSuggestion: Clone, Debug, Eq, Forget, PartialEq
-detect::GifProbe: Clone, Debug, Forget, zencodec::detect::SourceEncodingDetails
-detect::ProbeError: Clone, Debug, Display, Eq, Error, Forget, PartialEq, zencodec::error::CategorizedError
-heuristics::DecodeEstimate: Clone, Copy, Debug, Forget
-heuristics::EncodeEstimate: Clone, Copy, Debug, Forget
-heuristics::QuantizerType: Clone, Copy, Debug, Default, Eq, Forget, PartialEq
+ZenquantQuantizer: Default, QuantizerTrait
+detect::FormatSuggestion: Clone, Debug, Eq, PartialEq
+detect::GifProbe: Clone, Debug, zencodec::detect::SourceEncodingDetails
+detect::ProbeError: Clone, Debug, Display, Eq, Error, PartialEq, zencodec::error::CategorizedError
+heuristics::DecodeEstimate: Clone, Copy, Debug
+heuristics::EncodeEstimate: Clone, Copy, Debug
+heuristics::QuantizerType: Clone, Copy, Debug, Default, Eq, PartialEq
 rgb::RGB8: From<Rgba>
 rgb::RGBA8: From<Rgba>
-sweep::QualityGrid: Clone, Debug, Forget
-sweep::SweepAxes: Clone, Debug, Forget
-sweep::SweepCell: Clone, Debug, Forget
-sweep::SweepPlan: Clone, Debug, Forget
-sweep::SweepVariant: Clone, Debug, Forget
+sweep::QualityGrid: Clone, Debug
+sweep::SweepAxes: Clone, Debug
+sweep::SweepCell: Clone, Debug
+sweep::SweepPlan: Clone, Debug
+sweep::SweepVariant: Clone, Debug
 whereat::at::At<zencodec::error::CodecError>: From<GifError>
 
 ## auto traits
 
-34 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+35 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 Decoder<'a, R>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 EncodeRequest<'a>: !RefUnwindSafe !UnwindSafe
 Encoder<'a>: !Freeze !RefUnwindSafe !Sync !UnwindSafe

@@ -3,6 +3,8 @@
 //! Provides a streaming decoder that produces composited RGBA frames
 //! with proper disposal method handling.
 
+use crate::gif;
+
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -226,8 +228,8 @@ impl<'a, R: Read> Decoder<'a, R> {
 
         // Configure gif decoder with safety checks
         let mut options = gif::DecodeOptions::new();
-        options.set_color_output(gif::ColorOutput::Indexed);
         options.allow_unknown_blocks(true);
+        options.set_comment_limit(limits.max_memory);
         options.check_frame_consistency(true); // Validate frame bounds against canvas
 
         // Set memory limit based on our limits (convert pixels to bytes)
@@ -239,9 +241,9 @@ impl<'a, R: Read> Decoder<'a, R> {
         }
 
         // Parse the GIF (header already validated, dimensions already checked)
-        let gif_reader = options
+        let mut gif_reader = options
             .read_info(chained)
-            .map_err(|e| at!(GifError::from(e)))?;
+            .map_err(|e| at!(GifError::from_gif_decode(e)))?;
 
         // Extract metadata
         let global_palette = gif_reader.global_palette().map(Palette::from_rgb_bytes);
@@ -255,14 +257,16 @@ impl<'a, R: Read> Decoder<'a, R> {
             Some((par_byte as f32 + 15.0) / 64.0)
         };
 
+        let (comments, comment_bytes) = gif_reader.take_comments();
+        stats.try_alloc(comment_bytes as usize, &limits)?;
         let metadata = Metadata {
             width,
             height,
             global_palette: global_palette.clone(),
             background_color_index: background_index,
-            repeat: Repeat::Infinite, // Updated after first frame from NETSCAPE extension
-            frame_count: 0,           // Unknown until we read all frames
-            comments: Vec::new(),     // Note: gif crate doesn't expose comment extensions
+            repeat: Repeat::from_gif(gif_reader.repeat()),
+            frame_count: 0, // Unknown until we read all frames
+            comments,
             pixel_aspect_ratio,
         };
 
@@ -305,18 +309,16 @@ impl<'a, R: Read> Decoder<'a, R> {
 
     /// Get the metadata.
     ///
-    /// Note: The `repeat` field is updated as frames are read, since the
-    /// NETSCAPE extension is parsed during frame iteration.
+    /// Comments are added as their extensions are read.
     pub fn metadata(&self) -> &Metadata {
         &self.metadata
     }
 
     /// Get the current repeat/loop setting.
     ///
-    /// This value may change as frames are read, since the NETSCAPE
-    /// extension is parsed during frame iteration.
+    /// Recognized loop extensions are read before the first image.
     pub fn repeat(&self) -> Repeat {
-        Repeat::from(self.reader.repeat())
+        Repeat::from_gif(self.reader.repeat())
     }
 
     /// Get the stats.
@@ -337,6 +339,41 @@ impl<'a, R: Read> Decoder<'a, R> {
     /// Get the current frame index.
     pub fn frame_index(&self) -> usize {
         self.frame_index
+    }
+
+    fn next_raw_frame_info(&mut self) -> Result<Option<gif::Frame<'static>>> {
+        let comment_limit = self
+            .limits
+            .max_memory
+            .map(|max| max.saturating_sub(self.stats.current() as u64));
+        self.reader.set_comment_limit(comment_limit);
+        let frame = self.reader.next_frame_info().map(|frame| frame.cloned());
+        let (comments, comment_bytes) = self.reader.take_comments();
+        if !comments.is_empty() {
+            self.metadata
+                .comments
+                .try_reserve_exact(comments.len())
+                .map_err(|_| {
+                    at!(GifError::AllocationFailed {
+                        requested: comment_bytes
+                    })
+                })?;
+            self.stats.try_alloc(comment_bytes as usize, &self.limits)?;
+            self.metadata.comments.extend(comments);
+        }
+        match frame {
+            Ok(Some(frame)) => Ok(Some(frame)),
+            Ok(None) => {
+                self.finished = true;
+                Ok(None)
+            }
+            // A missing trailer is accepted after a complete frame.
+            Err(e) if self.frame_index > 0 && is_unexpected_eof(&e) => {
+                self.finished = true;
+                Ok(None)
+            }
+            Err(e) => Err(at!(GifError::from_gif_decode(e))),
+        }
     }
 
     /// Ensure the pixel buffer is large enough for the given frame size.
@@ -376,23 +413,8 @@ impl<'a, R: Read> Decoder<'a, R> {
         self.stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
 
         // Try to read the next frame info
-        let frame_info = match self.reader.next_frame_info() {
-            Ok(Some(info)) => info.clone(),
-            Ok(None) => {
-                self.finished = true;
-                return Ok(None);
-            }
-            Err(e) => {
-                // Tolerate missing trailer: if we already decoded frames and hit EOF
-                // between frames, treat it as end-of-stream. This matches browser
-                // behavior for GIFs without the 0x3B trailer byte.
-                // See: https://github.com/image-rs/image-gif/issues/138
-                if self.frame_index > 0 && is_unexpected_eof(&e) {
-                    self.finished = true;
-                    return Ok(None);
-                }
-                return Err(at!(GifError::from(e)));
-            }
+        let Some(frame_info) = self.next_raw_frame_info()? else {
+            return Ok(None);
         };
 
         // EOF is not a frame. Apply the bound only after finding a header,
@@ -422,7 +444,7 @@ impl<'a, R: Read> Decoder<'a, R> {
 
         self.reader
             .read_into_buffer(buffer_slice)
-            .map_err(|e| at!(GifError::from(e)))?;
+            .map_err(|e| at!(GifError::from_gif_decode(e)))?;
 
         // Track decompressed bytes and check ratio (zip bomb protection)
         self.bytes_decompressed += frame_size as u64;
@@ -450,7 +472,7 @@ impl<'a, R: Read> Decoder<'a, R> {
             width: frame_info.width,
             height: frame_info.height,
             delay: frame_info.delay,
-            disposal: DisposalMethod::from(frame_info.dispose),
+            disposal: DisposalMethod::from_gif(frame_info.dispose),
             transparent: frame_info.transparent,
             needs_user_input: frame_info.needs_user_input,
             interlaced: frame_info.interlaced,
@@ -476,7 +498,7 @@ impl<'a, R: Read> Decoder<'a, R> {
         self.frame_index += 1;
 
         // Update metadata with repeat value (parsed from NETSCAPE extension during frame read)
-        self.metadata.repeat = Repeat::from(self.reader.repeat());
+        self.metadata.repeat = Repeat::from_gif(self.reader.repeat());
 
         Ok(Some(composed))
     }
@@ -500,19 +522,8 @@ impl<'a, R: Read> Decoder<'a, R> {
         self.stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
 
         // Try to read the next frame info
-        let frame_info = match self.reader.next_frame_info() {
-            Ok(Some(info)) => info.clone(),
-            Ok(None) => {
-                self.finished = true;
-                return Ok(None);
-            }
-            Err(e) => {
-                if self.frame_index > 0 && is_unexpected_eof(&e) {
-                    self.finished = true;
-                    return Ok(None);
-                }
-                return Err(at!(GifError::from(e)));
-            }
+        let Some(frame_info) = self.next_raw_frame_info()? else {
+            return Ok(None);
         };
 
         // EOF is not a frame. Apply the bound only after finding a header,
@@ -536,7 +547,7 @@ impl<'a, R: Read> Decoder<'a, R> {
 
         self.reader
             .read_into_buffer(buffer_slice)
-            .map_err(|e| at!(GifError::from(e)))?;
+            .map_err(|e| at!(GifError::from_gif_decode(e)))?;
 
         // Track decompressed bytes and check ratio (zip bomb protection)
         self.bytes_decompressed += frame_size as u64;
@@ -564,7 +575,7 @@ impl<'a, R: Read> Decoder<'a, R> {
             width: frame_info.width,
             height: frame_info.height,
             delay: frame_info.delay,
-            disposal: DisposalMethod::from(frame_info.dispose),
+            disposal: DisposalMethod::from_gif(frame_info.dispose),
             transparent: frame_info.transparent,
             needs_user_input: frame_info.needs_user_input,
             interlaced: frame_info.interlaced,
@@ -592,7 +603,7 @@ impl<'a, R: Read> Decoder<'a, R> {
         self.frame_index += 1;
 
         // Update metadata with repeat value
-        self.metadata.repeat = Repeat::from(self.reader.repeat());
+        self.metadata.repeat = Repeat::from_gif(self.reader.repeat());
 
         Ok(Some(composed))
     }
@@ -625,6 +636,19 @@ impl<'a, R: Read> Decoder<'a, R> {
         self.screen.pixels()
     }
 
+    pub(crate) fn canvas_view(&self) -> zenpixels::PixelView<'_> {
+        self.screen.canvas_view()
+    }
+
+    pub(crate) fn copy_canvas(&self) -> Result<zenpixels::PixelBuf> {
+        self.screen.copy_canvas()
+    }
+
+    pub(crate) fn take_next_canvas(&mut self) -> Result<Option<zenpixels::PixelBuf>> {
+        let frame = self.advance_composited_frame()?;
+        Ok(frame.map(|_| self.screen.take_canvas(&self.stats)))
+    }
+
     /// Advance the compositor before a caller borrows or copies its canvas.
     pub(crate) fn advance_composited_frame(&mut self) -> Result<Option<(usize, u16)>> {
         if self.finished {
@@ -635,20 +659,8 @@ impl<'a, R: Read> Decoder<'a, R> {
         self.stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
 
         // Try to read the next frame info
-        let frame_info = match self.reader.next_frame_info() {
-            Ok(Some(info)) => info.clone(),
-            Ok(None) => {
-                self.finished = true;
-                return Ok(None);
-            }
-            Err(e) => {
-                // Tolerate missing trailer (same as next_frame)
-                if self.frame_index > 0 && is_unexpected_eof(&e) {
-                    self.finished = true;
-                    return Ok(None);
-                }
-                return Err(at!(GifError::from(e)));
-            }
+        let Some(frame_info) = self.next_raw_frame_info()? else {
+            return Ok(None);
         };
 
         // EOF is not a frame. Apply the bound only after finding a header,
@@ -673,7 +685,7 @@ impl<'a, R: Read> Decoder<'a, R> {
 
         self.reader
             .read_into_buffer(buffer_slice)
-            .map_err(|e| at!(GifError::from(e)))?;
+            .map_err(|e| at!(GifError::from_gif_decode(e)))?;
 
         // Track decompressed bytes and check ratio (zip bomb protection)
         self.bytes_decompressed += frame_size as u64;
@@ -700,7 +712,7 @@ impl<'a, R: Read> Decoder<'a, R> {
             width: frame_info.width,
             height: frame_info.height,
             delay: frame_info.delay,
-            disposal: DisposalMethod::from(frame_info.dispose),
+            disposal: DisposalMethod::from_gif(frame_info.dispose),
             transparent: frame_info.transparent,
             needs_user_input: frame_info.needs_user_input,
             interlaced: frame_info.interlaced,
@@ -728,7 +740,7 @@ impl<'a, R: Read> Decoder<'a, R> {
         self.frame_index += 1;
 
         // Update metadata with repeat value (parsed from NETSCAPE extension during frame read)
-        self.metadata.repeat = Repeat::from(self.reader.repeat());
+        self.metadata.repeat = Repeat::from_gif(self.reader.repeat());
 
         Ok(Some((index, delay)))
     }
@@ -800,7 +812,7 @@ pub fn decode_gif(
     let cursor = std::io::Cursor::new(data);
     let mut decoder = Decoder::new(cursor, limits, stop)?;
     let frames = decoder.decode_all()?;
-    let mut metadata = decoder.metadata().clone();
+    let mut metadata = core::mem::take(&mut decoder.metadata);
     metadata.frame_count = frames.len();
     // Return owned stats from decoder
     Ok((metadata, frames, decoder.into_stats()))

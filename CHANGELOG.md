@@ -7,6 +7,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Decode valid small interlaced GIFs that previously failed with `image truncated`.
+- Report truncated interlaced frames as incomplete input without reading past
+  their image data.
+- Read `ANIMEXTS1.0` loop counts when `NETSCAPE2.0` is absent and expose
+  complete comment extensions through native GIF metadata.
+
+### Changed
+
+- Use `weezl 0.2.x` for GIF LZW. Nonconforming streams that declare a minimum
+  code size of 1 use the same code-width rule as GIFLIB.
+- Build the private GIF parser with `no_std + alloc`; the standard I/O adapters
+  remain under the `std` feature.
+- Keep still and animation canvases in native `zenpixels::PixelBuf` storage
+  across zencodec encode and decode.
+- Remove public conversions from image-gif types. The production GIF
+  implementation is private to zengif.
+
 ## [0.8.0] - 2026-12-09
 
 ### Highlights

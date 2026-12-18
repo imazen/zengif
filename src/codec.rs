@@ -11,6 +11,9 @@
 //! Available with the `std` feature.
 
 extern crate alloc;
+#[cfg(test)]
+use crate::gif;
+
 use alloc::borrow::Cow;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -29,7 +32,7 @@ use zenpixels::{ChannelOrder, ColorSpace, PixelBuf, PixelFormat, PixelView, Samp
 use zencodec::decode::{Decode as _, DecoderConfig as _};
 
 use crate::encode::{EncodeRequest, EncoderConfig};
-use crate::types::{FrameInput, Repeat};
+use crate::types::Repeat;
 use whereat::At;
 // `at!` is still used inside the closures handed to zengif's *native*
 // `Decoder::with_next_frame`, whose error type stays `At<GifError>`.
@@ -873,7 +876,7 @@ impl GifEncoder {
 
     fn do_encode(
         &self,
-        rgba_pixels: Vec<crate::Rgba>,
+        rgba_pixels: PixelBuf,
         w: u16,
         h: u16,
     ) -> Result<EncodeOutput, At<CodecError>> {
@@ -894,18 +897,21 @@ impl GifEncoder {
         }
 
         let limits = self.build_limits();
-        let frame = FrameInput::new(w, h, 0, rgba_pixels);
 
         let image = ImageCharacteristics::new(w.into(), h.into(), ENCODE_DESCRIPTORS[0].clone());
         let settings = self
             .config
             .encoder_settings(Some(&image))
             .map_err(|_| GifError::from(zencodec::UnsupportedOperation::Effort))?;
-        let data = EncodeRequest::new(&settings, w, h)
+        let mut encoder = EncodeRequest::new(&settings, w, h)
             .limits(&limits)
             .stop(&self.pulse)
-            .encode(alloc::vec![frame])
+            .build()
             .map_err(CodecError::of)?;
+        encoder
+            .add_pixel_frame(rgba_pixels, w, h, 0, &enough::Unstoppable)
+            .map_err(CodecError::of)?;
+        let data = encoder.finish().map_err(CodecError::of)?;
 
         Ok(EncodeOutput::new(data, ImageFormat::Gif))
     }
@@ -938,7 +944,7 @@ fn pixels_to_gif_rgba(
     pixels: &PixelView<'_>,
     stop: &dyn enough::Stop,
     max_bytes: Option<u64>,
-) -> Result<(Vec<crate::Rgba>, u16, u16), At<CodecError>> {
+) -> Result<(PixelBuf, u16, u16), At<CodecError>> {
     stop.check().map_err(GifError::Cancelled)?;
     let invalid = |message| GifError::InvalidEncoderState { message };
     let desc = pixels.format();
@@ -961,13 +967,18 @@ fn pixels_to_gif_rgba(
         }
         .into());
     }
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(count)
+    let mut rgba = PixelBuf::new_raw_zeroed(w.into(), h.into(), PixelFormat::RGBA8_SRGB)
         .map_err(|_| GifError::AllocationFailed { requested: bytes })?;
+    let mut output = rgba.as_view_mut();
     let bpp = desc.layout().bytes_per_pixel();
     for y in 0..pixels.height() {
         stop.check().map_err(GifError::Cancelled)?;
-        for pixel in pixels.row(y).chunks_exact(bpp) {
+        let row = output.row_mut(y);
+        for (pixel, dst) in pixels
+            .row(y)
+            .chunks_exact(bpp)
+            .zip(row.as_chunks_mut::<4>().0)
+        {
             let value = match (desc.layout().sample(), desc.layout().order()) {
                 (SampleType::U8, ChannelOrder::Rgb) => {
                     crate::Rgba::rgb(pixel[0], pixel[1], pixel[2])
@@ -1023,7 +1034,7 @@ fn pixels_to_gif_rgba(
                 }
                 _ => return Err(invalid("unsupported pixel format for GIF encoding").into()),
             };
-            rgba.push(value);
+            dst.copy_from_slice(bytemuck::bytes_of(&value));
         }
     }
     Ok((rgba, w, h))
@@ -1289,10 +1300,9 @@ impl GifAnimationFrameEncoder {
             .into());
         }
         let (rgba, w, h) = pixels_to_gif_rgba(&pixels, &stop, self.gif_limits.max_memory)?;
-        let frame = FrameInput::new(w, h, delay_cs, rgba);
 
         let enc = self.ensure_encoder(w, h, None)?;
-        enc.add_frame_with_stop(frame, &stop)
+        enc.add_pixel_frame(rgba, w, h, delay_cs, &stop)
             .map_err(CodecError::of)?;
         let total = enc.handed_out() + enc.pending_output().len() as u64;
         self.gif_limits
@@ -1564,16 +1574,11 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
 
         let decoder = Decoder::new(cursor, gif_limits, stop).map_err(CodecError::of)?;
 
-        let metadata = decoder.metadata().clone();
+        let (width, height) = (decoder.width().into(), decoder.height().into());
 
         let has_alpha = probe.as_ref().is_none_or(|p| p.has_transparency);
 
-        let mut info = ImageInfo::new(
-            metadata.width as u32,
-            metadata.height as u32,
-            ImageFormat::Gif,
-        )
-        .with_alpha(has_alpha);
+        let mut info = ImageInfo::new(width, height, ImageFormat::Gif).with_alpha(has_alpha);
 
         if let Some(ref p) = probe {
             info = info
@@ -1605,7 +1610,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
 
         let mut decoder = Decoder::new(cursor, gif_limits, stop).map_err(CodecError::of)?;
 
-        let metadata = decoder.metadata().clone();
+        let (width, height) = (decoder.width().into(), decoder.height().into());
 
         let has_alpha = probe.as_ref().is_none_or(|p| p.has_transparency);
 
@@ -1618,22 +1623,18 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
 
         let has_interlacing = probe.as_ref().is_some_and(|p| p.has_interlacing);
 
-        let mut info = ImageInfo::new(
-            metadata.width as u32,
-            metadata.height as u32,
-            ImageFormat::Gif,
-        )
-        .with_alpha(has_alpha)
-        .with_progressive(has_interlacing)
-        .with_sequence(if frame_count > 1 {
-            ImageSequence::Animation {
-                frame_count: Some(frame_count),
-                loop_count,
-                random_access: false,
-            }
-        } else {
-            ImageSequence::Single
-        });
+        let mut info = ImageInfo::new(width, height, ImageFormat::Gif)
+            .with_alpha(has_alpha)
+            .with_progressive(has_interlacing)
+            .with_sequence(if frame_count > 1 {
+                ImageSequence::Animation {
+                    frame_count: Some(frame_count),
+                    loop_count,
+                    random_access: false,
+                }
+            } else {
+                ImageSequence::Single
+            });
 
         if let Some(p) = probe {
             info = info.with_source_encoding_details(p);
@@ -1694,14 +1695,9 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
             .is_none_or(|p| p.has_transparency);
         let decoder =
             Decoder::new(cursor, gif_limits, &enough::Unstoppable).map_err(CodecError::of)?;
-        let metadata = decoder.metadata().clone();
+        let (width, height) = (decoder.width().into(), decoder.height().into());
 
-        Ok(OutputInfo::full_decode(
-            metadata.width as u32,
-            metadata.height as u32,
-            PixelFormat::RGBA8_SRGB,
-        )
-        .with_alpha(has_alpha))
+        Ok(OutputInfo::full_decode(width, height, PixelFormat::RGBA8_SRGB).with_alpha(has_alpha))
     }
 
     fn decoder(
@@ -1762,24 +1758,20 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         let cursor = std::io::Cursor::new(data.into_owned());
         let decoder =
             Decoder::with_owned_stop(cursor, limits, owned_stop).map_err(CodecError::of)?;
-        let metadata = decoder.metadata().clone();
+        let (width, height) = (decoder.width().into(), decoder.height().into());
         let shared_info = Arc::new(
-            ImageInfo::new(
-                metadata.width as u32,
-                metadata.height as u32,
-                ImageFormat::Gif,
-            )
-            .with_alpha(has_alpha)
-            .with_progressive(has_interlacing)
-            .with_sequence(if probe.as_ref().is_some_and(|p| p.is_animated) {
-                ImageSequence::Animation {
-                    frame_count: probe.as_ref().map(|p| p.frame_count),
-                    loop_count: probe.as_ref().map(|p| gif_total_plays(p.repeat)),
-                    random_access: false,
-                }
-            } else {
-                ImageSequence::Single
-            }),
+            ImageInfo::new(width, height, ImageFormat::Gif)
+                .with_alpha(has_alpha)
+                .with_progressive(has_interlacing)
+                .with_sequence(if probe.as_ref().is_some_and(|p| p.is_animated) {
+                    ImageSequence::Animation {
+                        frame_count: probe.as_ref().map(|p| p.frame_count),
+                        loop_count: probe.as_ref().map(|p| gif_total_plays(p.repeat)),
+                        random_access: false,
+                    }
+                } else {
+                    ImageSequence::Single
+                }),
         );
         Ok(GifAnimationFrameDecoder {
             decoder,
@@ -1794,7 +1786,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
                     1
                 }
             }),
-            converted: Vec::new(),
+            converted: None,
             frame_index: 0,
             start_frame_index: self.start_frame_index,
             preferences: GifPreferences::new(preferred),
@@ -1853,14 +1845,6 @@ impl GifOutput {
             Self::Rgba => PixelFormat::RGBA8_SRGB,
             Self::Rgb => PixelFormat::RGB8_SRGB,
             Self::Bgra => PixelFormat::BGRA8_SRGB,
-        }
-    }
-
-    const fn format_ref(self) -> &'static PixelFormat {
-        match self {
-            Self::Rgba => &zenpixels::formats::RGBA8_SRGB,
-            Self::Rgb => &zenpixels::formats::RGB8_SRGB,
-            Self::Bgra => &zenpixels::formats::BGRA8_SRGB,
         }
     }
 }
@@ -1958,43 +1942,31 @@ impl zencodec::decode::Decode for GifDecoder<'_> {
         let cursor = std::io::Cursor::new(self.data);
         let mut decoder = Decoder::new(cursor, limits, stop).map_err(CodecError::of)?;
 
-        let metadata = decoder.metadata().clone();
+        let (width, height) = (decoder.width().into(), decoder.height().into());
 
-        let frame = decoder
-            .next_frame_take()
+        let buf = decoder
+            .take_next_canvas()
             .map_err(CodecError::of)?
             .ok_or(GifError::UnexpectedEof)?;
-
-        let format = self.preferences.for_canvas(&frame.pixels);
-        let buf = PixelBuf::from_pod_bytes(
-            frame.pixels,
-            metadata.width as u32,
-            metadata.height as u32,
-            PixelFormat::RGBA8_SRGB,
-        )
-        .map_err(|_| GifError::InvalidEncoderState {
-            message: "frame size mismatch",
-        })?;
+        let format = self
+            .preferences
+            .for_canvas(buf.as_contiguous_transmute().expect("packed RGBA canvas"));
 
         let has_alpha = source_probe.as_ref().is_none_or(|p| p.has_transparency);
         let has_interlacing = source_probe.as_ref().is_some_and(|p| p.has_interlacing);
 
-        let info = ImageInfo::new(
-            metadata.width as u32,
-            metadata.height as u32,
-            ImageFormat::Gif,
-        )
-        .with_alpha(has_alpha)
-        .with_progressive(has_interlacing)
-        .with_sequence(if source_probe.as_ref().is_some_and(|p| p.is_animated) {
-            ImageSequence::Animation {
-                frame_count: source_probe.as_ref().map(|p| p.frame_count),
-                loop_count: source_probe.as_ref().map(|p| gif_total_plays(p.repeat)),
-                random_access: false,
-            }
-        } else {
-            ImageSequence::Single
-        });
+        let info = ImageInfo::new(width, height, ImageFormat::Gif)
+            .with_alpha(has_alpha)
+            .with_progressive(has_interlacing)
+            .with_sequence(if source_probe.as_ref().is_some_and(|p| p.is_animated) {
+                ImageSequence::Animation {
+                    frame_count: source_probe.as_ref().map(|p| p.frame_count),
+                    loop_count: source_probe.as_ref().map(|p| gif_total_plays(p.repeat)),
+                    random_access: false,
+                }
+            } else {
+                ImageSequence::Single
+            });
 
         let buf = convert_decoded_format(buf, format);
 
@@ -2024,7 +1996,7 @@ pub struct GifAnimationFrameDecoder {
     shared_info: Arc<ImageInfo>,
     loop_count: Option<u32>,
     /// Reusable staging for requested RGB or BGRA output.
-    converted: Vec<u8>,
+    converted: Option<PixelBuf>,
     frame_index: u32,
     /// First frame index to yield. Frames before this are decoded (to maintain
     /// correct compositing/disposal state) but not returned to the caller.
@@ -2053,7 +2025,7 @@ impl GifAnimationFrameDecoder {
                 .advance_composited_frame()
                 .map_err(CodecError::of)?
             else {
-                self.converted = Vec::new();
+                self.converted = None;
                 self.failed = false;
                 return Ok(None);
             };
@@ -2069,18 +2041,30 @@ impl GifAnimationFrameDecoder {
     }
 
     fn convert_canvas(&mut self, format: GifOutput) -> Result<(), At<CodecError>> {
-        let pixels = self.decoder.canvas_pixels();
-        let src = bytemuck::cast_slice(pixels);
-        let len = pixels.len() * format.format().layout().bytes_per_pixel();
-        self.converted
-            .try_reserve_exact(len.saturating_sub(self.converted.len()))
-            .map_err(|_| GifError::AllocationFailed {
-                requested: len as u64,
-            })?;
-        self.converted.resize(len, 0);
+        let canvas = self.decoder.canvas_view();
+        let src = canvas.as_contiguous_bytes().expect("packed RGBA canvas");
+        let spec = format.format();
+        if self
+            .converted
+            .as_ref()
+            .is_none_or(|buf| buf.format() != &spec)
+        {
+            self.converted = None;
+            let requested = (src.len() as u64 / 4) * spec.layout().bytes_per_pixel() as u64;
+            self.converted = Some(
+                PixelBuf::new_raw_zeroed(canvas.width(), canvas.height(), spec)
+                    .map_err(|_| GifError::AllocationFailed { requested })?,
+            );
+        }
+        let mut view = self
+            .converted
+            .as_mut()
+            .expect("GIF output buffer")
+            .as_view_mut();
+        let dst = view.as_contiguous_bytes_mut().expect("packed GIF output");
         match format {
-            GifOutput::Rgb => garb::bytes::rgba_to_rgb(src, &mut self.converted),
-            GifOutput::Bgra => garb::bytes::rgba_to_bgra(src, &mut self.converted),
+            GifOutput::Rgb => garb::bytes::rgba_to_rgb(src, dst),
+            GifOutput::Bgra => garb::bytes::rgba_to_bgra(src, dst),
             GifOutput::Rgba => unreachable!(),
         }
         .expect("GIF staging matches packed canvas dimensions");
@@ -2126,20 +2110,19 @@ impl zencodec::decode::AnimationFrameDecoder for GifAnimationFrameDecoder {
         let Some((index, duration)) = self.advance(pulse)? else {
             return Ok(None);
         };
-        let width = self.decoder.width().into();
-        let height = self.decoder.height().into();
         let format = self.preferences.for_canvas(self.decoder.canvas_pixels());
-        let bytes = if format == GifOutput::Rgba {
-            bytemuck::cast_slice(self.decoder.canvas_pixels())
+        let view = if format == GifOutput::Rgba {
+            self.decoder.canvas_view()
         } else {
             if let Err(err) = self.convert_canvas(format) {
                 self.failed = true;
                 return Err(err);
             }
-            &self.converted
+            self.converted
+                .as_ref()
+                .expect("GIF output buffer")
+                .as_view()
         };
-        let view = PixelView::from_bytes(bytes, width, height, format.format_ref())
-            .expect("GIF canvas or staging has matching dimensions");
         Ok(Some(AnimationFrame::with_duration(view, duration, index)))
     }
 
@@ -2150,30 +2133,19 @@ impl zencodec::decode::AnimationFrameDecoder for GifAnimationFrameDecoder {
         let Some((index, duration)) = self.advance(pulse)? else {
             return Ok(None);
         };
-        let width = self.decoder.width().into();
-        let height = self.decoder.height().into();
         let format = self.preferences.for_canvas(self.decoder.canvas_pixels());
-        let spec = format.format();
         let buf = if format == GifOutput::Rgba {
-            let src = self.decoder.canvas_pixels();
-            let mut copy = Vec::new();
-            if copy.try_reserve_exact(src.len()).is_err() {
+            self.decoder.copy_canvas().map_err(|e| {
                 self.failed = true;
-                return Err(GifError::AllocationFailed {
-                    requested: (src.len() as u64) * 4,
-                }
-                .into());
-            }
-            copy.extend_from_slice(src);
-            PixelBuf::from_pod_bytes(copy, width, height, spec)
+                CodecError::of(e)
+            })?
         } else {
             if let Err(err) = self.convert_canvas(format) {
                 self.failed = true;
                 return Err(err);
             }
-            PixelBuf::from_bytes(core::mem::take(&mut self.converted), width, height, spec)
-        }
-        .expect("GIF output buffer has matching dimensions");
+            self.converted.take().expect("GIF output buffer")
+        };
         Ok(Some(OwnedAnimationFrame::with_duration(
             buf, duration, index,
         )))

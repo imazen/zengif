@@ -108,7 +108,7 @@ fn fixture_parts_are_pinned() {
             s("global colour table"),
         ),
         (None, blk, c(0xFF), 19, 38, anim, s("NETSCAPE2.0")),
-        (None, blk, c(0xFF), 38, 57, D::Unknown, s("ANIMEXTS1.0")),
+        (None, blk, c(0xFF), 38, 57, D::Dropped, s("ANIMEXTS1.0")),
         (None, blk, c(0xFE), 57, 67, D::Skipped, s("Comment")),
         (None, blk, c(0x01), 67, 86, D::Skipped, s("Plain Text")),
         (None, blk, c(0xFF), 86, 104, D::Unknown, s("ACMEPRIV1.0")),
@@ -235,11 +235,11 @@ fn fixture_parts_are_pinned() {
 #[test]
 fn fixture_matches_the_decoder() {
     let g = fixture();
-    // Two frames, loop count 3 from NETSCAPE2.0, no comments surfaced.
+    // NETSCAPE2.0 takes precedence over ANIMEXTS1.0.
     let (meta, frames, _) = zengif::decode_gif(&g, zengif::Limits::none(), &Unstoppable).unwrap();
     assert_eq!(frames.len(), 2);
     assert_eq!(meta.repeat, zengif::Repeat::Count(3));
-    assert!(meta.comments.is_empty(), "comments are never surfaced");
+    assert_eq!(meta.comments, ["hello"]);
     let inv = inventory_of(&g);
     let image_data = inv
         .parts()
@@ -328,9 +328,9 @@ fn probe_and_decoder_disagree_about_a_stray_zero_byte() {
     assert_eq!(decode_frames(&g), Ok(1));
 }
 
-/// ANIMEXTS1.0 carries a loop count that browsers honour; zengif ignores it.
+/// ANIMEXTS1.0 supplies the loop count when NETSCAPE2.0 is absent.
 #[test]
-fn animexts_loop_count_is_ignored() {
+fn animexts_loop_count_is_reported() {
     let mut g = Vec::new();
     g.extend_from_slice(b"GIF89a");
     g.extend_from_slice(&[1, 0, 1, 0, 0x80, 0, 0, 255, 0, 0, 0, 0, 255]);
@@ -339,13 +339,8 @@ fn animexts_loop_count_is_ignored() {
     g.extend_from_slice(LZW_1X1);
     g.push(0x3B);
     let (meta, _, _) = zengif::decode_gif(&g, zengif::Limits::none(), &Unstoppable).unwrap();
-    // Same as a file with no loop extension at all: play once.
-    assert_eq!(
-        meta.repeat,
-        zengif::Repeat::Once,
-        "ANIMEXTS1.0 loop count 3 is not read"
-    );
-    assert_eq!(zengif::detect::probe(&g).unwrap().repeat, None);
+    assert_eq!(meta.repeat, zengif::Repeat::Count(3));
+    assert_eq!(zengif::detect::probe(&g).unwrap().repeat, Some(3));
 }
 
 /// A well-formed XMP extension (packet + 258-byte ramp) is consumed correctly
@@ -586,4 +581,32 @@ fn well_formed_files_have_no_image_data_tail() {
         }
     }
     assert!(with_tail.is_empty(), "unexpected tails: {with_tail:?}");
+}
+
+#[test]
+fn native_comments_are_joined_across_sub_blocks_and_collected_after_frames() {
+    let mut gif = common::fixture();
+    // Insert another comment before the trailer, after the second frame.
+    let trailer = gif.iter().rposition(|&byte| byte == 0x3b).unwrap();
+    gif.splice(
+        trailer..trailer,
+        b"\x21\xfe\x01\xc3\x01\xa9\0".iter().copied(),
+    );
+    let (meta, _, _) = zengif::decode_gif(&gif, zengif::Limits::none(), &Unstoppable).unwrap();
+    assert_eq!(meta.comments, ["hello", "é"]);
+}
+
+#[test]
+fn comment_storage_obeys_the_decode_memory_limit() {
+    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\xff\0\x21\xfe\x40".to_vec();
+    gif.extend_from_slice(&[b'x'; 64]);
+    gif.extend_from_slice(b"\0\x2c\0\0\0\0\x01\0\x01\0\0");
+    gif.extend_from_slice(LZW_1X1);
+    gif.push(0x3b);
+    let error =
+        zengif::decode_gif(&gif, zengif::Limits::none().max_memory(32), &Unstoppable).unwrap_err();
+    assert!(matches!(
+        error.error(),
+        zengif::GifError::MemoryLimitExceeded { .. }
+    ));
 }
