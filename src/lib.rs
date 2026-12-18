@@ -153,7 +153,7 @@
 #![warn(missing_docs)]
 #![warn(clippy::all)]
 
-#[cfg(not(feature = "std"))]
+#[macro_use]
 extern crate alloc;
 
 // Crate info for whereat error tracing
@@ -169,6 +169,7 @@ mod disposal;
 #[cfg(feature = "std")]
 mod encode;
 mod error;
+mod gif;
 #[cfg(feature = "std")]
 pub mod heuristics;
 mod limits;

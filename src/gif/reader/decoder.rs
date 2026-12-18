@@ -1,4 +1,3 @@
-use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::fmt;
 use alloc::vec::Vec;
@@ -7,12 +6,12 @@ use core::default::Default;
 use core::mem;
 use core::num::NonZeroUsize;
 
-use std::error;
+use core::error;
+#[cfg(feature = "std")]
 use std::io;
 
-use crate::MemoryLimit;
-use crate::common::{AnyExtension, Block, DisposalMethod, Extension, Frame};
-use crate::reader::DecodeOptions;
+use crate::gif::common::{AnyExtension, Block, DisposalMethod, Extension, Frame};
+use crate::gif::reader::DecodeOptions;
 
 use weezl::{BitOrder, LzwError, LzwStatus, decode::Decoder as LzwDecoder};
 
@@ -60,6 +59,7 @@ pub enum DecodingError {
     /// Image truncated. The unfilled output buffer has been zeroed and is safe to use.
     Truncated,
     /// Wraps `std::io::Error`.
+    #[cfg(feature = "std")]
     Io(io::Error),
 }
 
@@ -84,6 +84,7 @@ impl fmt::Display for DecodingError {
             Self::Truncated => fmt.write_str("Image truncated"),
             Self::LzwError(ref err) => err.fmt(fmt),
             Self::Format(ref d) => d.fmt(fmt),
+            #[cfg(feature = "std")]
             Self::Io(ref err) => err.fmt(fmt),
         }
     }
@@ -98,8 +99,12 @@ impl error::Error for DecodingError {
             Self::DecoderNotFound => None,
             Self::EndCodeNotFound => None,
             Self::UnexpectedEof => None,
+            #[cfg(feature = "std")]
             Self::LzwError(ref err) => Some(err),
+            #[cfg(not(feature = "std"))]
+            Self::LzwError(_) => None,
             Self::Format(ref err) => Some(err),
+            #[cfg(feature = "std")]
             Self::Io(ref err) => Some(err),
             Self::Truncated => None,
         }
@@ -113,6 +118,7 @@ impl From<LzwError> for DecodingError {
     }
 }
 
+#[cfg(feature = "std")]
 impl From<io::Error> for DecodingError {
     #[inline]
     fn from(err: io::Error) -> Self {
@@ -125,18 +131,6 @@ impl From<DecodingFormatError> for DecodingError {
     fn from(err: DecodingFormatError) -> Self {
         Self::Format(err)
     }
-}
-
-/// Varies depending on `skip_frame_decoding`
-#[derive(Debug, Copy, Clone)]
-pub enum FrameDataType {
-    /// `Frame.buffer` will be regular pixel data
-    Pixels,
-    /// Raw LZW data
-    Lzw {
-        /// Needed for decoding
-        min_code_size: u8,
-    },
 }
 
 /// Indicates whether a certain object has been decoded
@@ -169,11 +163,9 @@ pub enum Decoded {
     /// The returned frame does **not** contain any owned image data.
     ///
     /// Call `current_frame_mut()` to access the frame info.
-    FrameMetadata(FrameDataType),
+    FrameMetadata,
     /// Decoded some data of the current frame. Size is in bytes, always > 0
-    BytesDecoded(NonZeroUsize),
-    /// Copied (or consumed and discarded) compressed data of the current frame. In bytes.
-    LzwDataCopied(usize),
+    PixelBytes(NonZeroUsize),
     /// No more data available the current frame.
     DataEnd,
 }
@@ -197,84 +189,10 @@ enum State {
     LzwInit(u8),
     /// Decompresses LZW
     DecodeSubBlock(usize),
-    /// Keeps LZW compressed
-    CopySubBlock(usize),
     FrameDecoded,
     Trailer,
 }
 use self::State::*;
-
-use super::converter::PixelConverter;
-
-/// Decoder for `Frame::make_lzw_pre_encoded`
-pub struct FrameDecoder {
-    lzw_reader: LzwReader,
-    pixel_converter: PixelConverter,
-    memory_limit: MemoryLimit,
-}
-
-impl FrameDecoder {
-    /// See also `set_global_palette`
-    #[inline]
-    #[must_use]
-    pub fn new(options: DecodeOptions) -> Self {
-        Self {
-            lzw_reader: LzwReader::new(options.check_for_end_code),
-            pixel_converter: PixelConverter::new(options.color_output),
-            memory_limit: options.memory_limit.clone(),
-        }
-    }
-
-    /// Palette used for RGBA conversion
-    #[inline]
-    pub fn set_global_palette(&mut self, palette: Vec<u8>) {
-        self.pixel_converter.set_global_palette(palette);
-    }
-
-    /// Converts the frame in-place, replacing its LZW buffer with pixels.
-    ///
-    /// If you get an error about invalid min code size, the buffer was probably pixels, not compressed data.
-    #[inline]
-    pub fn decode_lzw_encoded_frame(&mut self, frame: &mut Frame<'_>) -> Result<(), DecodingError> {
-        let pixel_bytes = self
-            .pixel_converter
-            .check_buffer_size(frame, &self.memory_limit)?;
-        let mut vec = vec![0; pixel_bytes];
-        self.decode_lzw_encoded_frame_into_buffer(frame, &mut vec)?;
-        frame.buffer = Cow::Owned(vec);
-        frame.interlaced = false;
-        Ok(())
-    }
-
-    /// Converts into the given buffer. It must be [`buffer_size()`] bytes large.
-    ///
-    /// Pixels are always deinterlaced, so update `frame.interlaced` afterwards if you're putting the buffer back into the frame.
-    pub fn decode_lzw_encoded_frame_into_buffer(
-        &mut self,
-        frame: &Frame<'_>,
-        buf: &mut [u8],
-    ) -> Result<(), DecodingError> {
-        let (&min_code_size, mut data) = frame.buffer.split_first().unwrap_or((&2, &[]));
-        self.lzw_reader.reset(min_code_size)?;
-        let lzw_reader = &mut self.lzw_reader;
-        self.pixel_converter
-            .read_into_buffer(frame, buf, &mut move |out| loop {
-                let (bytes_read, bytes_written, status) = lzw_reader.decode_bytes(data, out)?;
-                data = data.get(bytes_read..).unwrap_or_default();
-                if bytes_written > 0 || matches!(status, LzwStatus::NoProgress) {
-                    return Ok(bytes_written);
-                }
-            })?;
-        Ok(())
-    }
-
-    /// Number of bytes required for `decode_lzw_encoded_frame_into_buffer`
-    #[inline]
-    #[must_use]
-    pub fn buffer_size(&self, frame: &Frame<'_>) -> usize {
-        self.pixel_converter.buffer_size(frame).unwrap()
-    }
-}
 
 struct LzwReader {
     decoder: Option<LzwDecoder>,
@@ -303,22 +221,23 @@ impl LzwReader {
     pub fn reset(&mut self, min_code_size: u8) -> Result<(), DecodingError> {
         Self::check_code_size(min_code_size)?;
 
-        // The decoder can be reused if the code size stayed the same
-        if self.min_code_size != min_code_size || self.decoder.is_none() {
-            self.min_code_size = min_code_size;
-            self.decoder = Some(LzwDecoder::new(BitOrder::Lsb, min_code_size));
-        } else {
-            self.decoder
-                .as_mut()
-                .ok_or_else(|| DecodingError::format("bad state"))?
-                .reset();
+        // weezl 0.2.1 starts size-1 streams at three bits after reset.
+        // A fresh decoder starts at the expected two bits.
+        match &mut self.decoder {
+            Some(decoder) if min_code_size == self.min_code_size && min_code_size != 1 => {
+                decoder.reset();
+            }
+            slot => {
+                *slot = Some(LzwDecoder::new(BitOrder::Lsb, min_code_size));
+            }
         }
+        self.min_code_size = min_code_size;
 
         Ok(())
     }
 
     pub fn has_ended(&self) -> bool {
-        self.decoder.as_ref().is_none_or(|e| e.has_ended())
+        self.decoder.as_ref().is_none_or(LzwDecoder::has_ended)
     }
 
     pub fn decode_bytes(
@@ -340,10 +259,6 @@ impl LzwReader {
                 let decoded = decoder.decode_bytes(lzw_data, &mut []);
                 (decoded.status, decoded.consumed_in, decoded.consumed_out)
             }
-            OutputBuffer::Vec(buf) => {
-                let decoded = decoder.into_vec(buf).decode(lzw_data);
-                (decoded.status, decoded.consumed_in, decoded.consumed_out)
-            }
         };
 
         let status = match status? {
@@ -363,17 +278,15 @@ impl LzwReader {
 
 /// GIF decoder which emits [low-level events](Decoded) for items in the GIF file
 ///
-/// To just get GIF frames, use [`crate::Decoder`] instead.
+/// To just get GIF frames, use `gif::Decoder` with the `std` feature instead.
 pub struct StreamingDecoder {
     state: State,
     /// Input bytes are collected here if `update` got `buf` smaller than the minimum required
     internal_buffer: [u8; 9],
     unused_internal_buffer_len: u8,
     lzw_reader: LzwReader,
-    skip_frame_decoding: bool,
     check_frame_consistency: bool,
     allow_unknown_blocks: bool,
-    memory_limit: MemoryLimit,
     version: Version,
     width: u16,
     height: u16,
@@ -404,39 +317,8 @@ struct ExtensionData {
 pub enum OutputBuffer<'a> {
     /// Overwrite bytes
     Slice(&'a mut [u8]),
-    /// Append LZW bytes
-    Vec(&'a mut Vec<u8>),
     /// Discard bytes
     None,
-}
-
-impl OutputBuffer<'_> {
-    fn append(
-        &mut self,
-        buf: &[u8],
-        memory_limit: &MemoryLimit,
-    ) -> Result<(usize, usize), DecodingError> {
-        let (consumed, copied) = match self {
-            OutputBuffer::Slice(slice) => {
-                let len = cmp::min(buf.len(), slice.len());
-                slice[..len].copy_from_slice(&buf[..len]);
-                (len, len)
-            }
-            OutputBuffer::Vec(vec) => {
-                let vec: &mut Vec<u8> = vec;
-                let len = buf.len();
-                memory_limit.try_reserve(vec, len)?;
-                if vec.capacity() - vec.len() >= len {
-                    vec.extend_from_slice(buf);
-                }
-                (len, len)
-            }
-            // It's valid that bytes are discarded. For example,
-            // when using next_frame_info() with skip_frame_decoding to only get metadata.
-            OutputBuffer::None => (buf.len(), 0),
-        };
-        Ok((consumed, copied))
-    }
 }
 
 impl StreamingDecoder {
@@ -453,10 +335,8 @@ impl StreamingDecoder {
             unused_internal_buffer_len: 0,
             state: Magic,
             lzw_reader: LzwReader::new(options.check_for_end_code),
-            skip_frame_decoding: options.skip_frame_decoding,
             check_frame_consistency: options.check_frame_consistency,
             allow_unknown_blocks: options.allow_unknown_blocks,
-            memory_limit: options.memory_limit.clone(),
             version: Version::V87a,
             width: 0,
             height: 0,
@@ -784,29 +664,10 @@ impl StreamingDecoder {
                 }
             }
             LzwInit(min_code_size) => {
-                if !self.skip_frame_decoding {
-                    // Reset validates the min code size
-                    self.lzw_reader.reset(min_code_size)?;
-                    goto!(DecodeSubBlock(b as usize), emit Decoded::FrameMetadata(FrameDataType::Pixels))
-                } else {
-                    LzwReader::check_code_size(min_code_size)?;
-                    goto!(CopySubBlock(b as usize), emit Decoded::FrameMetadata(FrameDataType::Lzw { min_code_size }))
-                }
-            }
-            CopySubBlock(left) => {
-                debug_assert!(self.skip_frame_decoding);
-                if left > 0 {
-                    let n = cmp::min(left, buf.len());
-                    let (consumed, copied) = write_into.append(&buf[..n], &self.memory_limit)?;
-                    goto!(consumed, CopySubBlock(left - consumed), emit Decoded::LzwDataCopied(copied))
-                } else if b != 0 {
-                    goto!(CopySubBlock(b as usize))
-                } else {
-                    goto!(0, FrameDecoded)
-                }
+                self.lzw_reader.reset(min_code_size)?;
+                goto!(DecodeSubBlock(b as usize), emit Decoded::FrameMetadata)
             }
             DecodeSubBlock(left) => {
-                debug_assert!(!self.skip_frame_decoding);
                 if left > 0 {
                     let n = cmp::min(left, buf.len());
                     if self.lzw_reader.has_ended() || matches!(write_into, OutputBuffer::None) {
@@ -822,7 +683,7 @@ impl StreamingDecoder {
                     }
 
                     let decoded = if let Some(bytes_len) = NonZeroUsize::new(bytes_len) {
-                        Decoded::BytesDecoded(bytes_len)
+                        Decoded::PixelBytes(bytes_len)
                     } else {
                         Decoded::Nothing
                     };
@@ -834,11 +695,9 @@ impl StreamingDecoder {
                     let (_, bytes_len, status) = self.lzw_reader.decode_bytes(&[], write_into)?;
 
                     if let Some(bytes_len) = NonZeroUsize::new(bytes_len) {
-                        goto!(0, DecodeSubBlock(0), emit Decoded::BytesDecoded(bytes_len))
+                        goto!(0, DecodeSubBlock(0), emit Decoded::PixelBytes(bytes_len))
                     } else if matches!(status, LzwStatus::Ok) {
                         goto!(0, DecodeSubBlock(0), emit Decoded::Nothing)
-                    } else if matches!(status, LzwStatus::Done) {
-                        goto!(0, FrameDecoded)
                     } else {
                         goto!(0, FrameDecoded)
                     }

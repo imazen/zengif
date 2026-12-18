@@ -289,6 +289,7 @@ fn probe_located_with_stop_reason(
     let mut has_interlacing = false;
     let mut repeat: Option<u16> = None;
     let mut repeat_at: Option<usize> = None;
+    let mut repeat_priority = 0;
     let mut pending_gce_transparent = false;
     let mut pending_gce_delay = 0u16;
     let mut pending_gce_disposal = 0u8;
@@ -380,11 +381,13 @@ fn probe_located_with_stop_reason(
                     && !header_over
                     && terminated
                     && let Some(ident) = first_sub
-                    && ident == b"NETSCAPE2.0"
+                    && let priority @ 1..=2 = crate::gif::loop_extension_priority(ident)
+                    && priority >= repeat_priority
                     && let Some([1, lo, hi]) = second_sub
                 {
                     // Application Extension — NETSCAPE2.0 loop count (only
                     // read before the first non-extension block).
+                    repeat_priority = priority;
                     repeat = Some(u16::from_le_bytes([*lo, *hi]));
                     repeat_at = Some(ext_start);
                 }

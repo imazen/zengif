@@ -1,244 +1,91 @@
-use alloc::borrow::Cow;
-use alloc::vec::Vec;
-use core::iter;
-use core::mem;
+use core::{iter, mem};
 
-use super::decoder::{DecodingError, OutputBuffer, PLTE_CHANNELS};
-use crate::MemoryLimit;
-use crate::common::Frame;
+#[cfg(feature = "std")]
+use super::decoder::{DecodingError, OutputBuffer};
+#[cfg(feature = "std")]
+use crate::gif::common::Frame;
 
-pub(crate) const N_CHANNELS: usize = 4;
-
-/// Output mode for the image data
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[repr(u8)]
-pub enum ColorOutput {
-    /// The decoder expands the image data to 32bit RGBA.
-    /// This affects:
-    ///
-    ///  - The buffer buffer of the `Frame` returned by [`Decoder::read_next_frame`].
-    ///  - `Decoder::fill_buffer`, `Decoder::buffer_size` and `Decoder::line_length`.
-    RGBA = 0,
-    /// The decoder returns the raw indexed data.
-    Indexed = 1,
-}
-
-pub(crate) type FillBufferCallback<'a> =
+#[cfg(feature = "std")]
+type FillBufferCallback<'a> =
     &'a mut dyn FnMut(&mut OutputBuffer<'_>) -> Result<usize, DecodingError>;
 
-/// Deinterlaces and expands to RGBA if needed
-pub(crate) struct PixelConverter {
-    color_output: ColorOutput,
-    buffer: Vec<u8>,
-    global_palette: Option<Vec<u8>>,
+#[cfg(feature = "std")]
+#[inline(never)]
+fn fill_buffer(
+    mut buf: &mut [u8],
+    data_callback: FillBufferCallback<'_>,
+) -> Result<usize, DecodingError> {
+    let original_len = buf.len();
+    loop {
+        match data_callback(&mut OutputBuffer::Slice(buf)) {
+            Ok(0) | Err(DecodingError::UnexpectedEof) => return Ok(original_len - buf.len()),
+            Ok(bytes_decoded) => {
+                buf = &mut buf[bytes_decoded..];
+                if buf.is_empty() {
+                    return Ok(original_len);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
-impl PixelConverter {
-    pub(crate) const fn new(color_output: ColorOutput) -> Self {
-        Self {
-            color_output,
-            buffer: Vec::new(),
-            global_palette: None,
-        }
-    }
-
-    pub(crate) fn check_buffer_size(
-        &self,
-        frame: &Frame<'_>,
-        memory_limit: &MemoryLimit,
-    ) -> Result<usize, DecodingError> {
-        let pixel_bytes = memory_limit
-            .buffer_size(self.color_output, frame.width, frame.height)
-            .ok_or_else(|| DecodingError::OutOfMemory)?;
-
-        debug_assert_eq!(
-            pixel_bytes,
-            self.buffer_size(frame).unwrap(),
-            "Checked computation diverges from required buffer size"
-        );
-        Ok(pixel_bytes)
-    }
-
-    #[inline]
-    pub(crate) fn read_frame(
-        &mut self,
-        frame: &mut Frame<'_>,
-        data_callback: FillBufferCallback<'_>,
-        memory_limit: &MemoryLimit,
-    ) -> Result<(), DecodingError> {
-        let pixel_bytes = self.check_buffer_size(frame, memory_limit)?;
-        let mut vec = match mem::replace(&mut frame.buffer, Cow::Borrowed(&[])) {
-            // reuse buffer if possible without reallocating
-            Cow::Owned(mut vec) if vec.capacity() >= pixel_bytes => {
-                vec.resize(pixel_bytes, 0);
-                vec
-            }
-            // resizing would realloc anyway, and 0-init is faster than a copy
-            _ => vec![0; pixel_bytes],
+/// Reads palette indices into display row order.
+#[cfg(feature = "std")]
+pub(crate) fn read_into_buffer(
+    frame: &Frame<'_>,
+    buf: &mut [u8],
+    data_callback: FillBufferCallback<'_>,
+) -> Result<(), DecodingError> {
+    if frame.interlaced {
+        let width = usize::from(frame.width);
+        let mut row_iter = InterlaceIterator {
+            len: frame.height,
+            next: 0,
+            pass: Pass(0),
         };
-        self.read_into_buffer(frame, &mut vec, data_callback)?;
-        frame.buffer = Cow::Owned(vec);
-        frame.interlaced = false;
-        Ok(())
-    }
-
-    #[inline]
-    pub(crate) const fn buffer_size(&self, frame: &Frame<'_>) -> Option<usize> {
-        self.line_length(frame).checked_mul(frame.height as usize)
-    }
-
-    #[inline]
-    pub(crate) const fn line_length(&self, frame: &Frame<'_>) -> usize {
-        use self::ColorOutput::{Indexed, RGBA};
-        match self.color_output {
-            RGBA => frame.width as usize * N_CHANNELS,
-            Indexed => frame.width as usize,
-        }
-    }
-
-    /// Use `read_into_buffer` to deinterlace
-    #[inline(never)]
-    pub(crate) fn fill_buffer(
-        &mut self,
-        current_frame: &Frame<'_>,
-        mut buf: &mut [u8],
-        data_callback: FillBufferCallback<'_>,
-    ) -> Result<usize, DecodingError> {
-        let original_len = buf.len();
-        loop {
-            let decode_into = match self.color_output {
-                // When decoding indexed data, LZW can write the pixels directly
-                ColorOutput::Indexed => &mut buf[..],
-                // When decoding RGBA, the pixel data will be expanded by a factor of 4,
-                // and it's simpler to decode indexed pixels to another buffer first
-                ColorOutput::RGBA => {
-                    let buffer_size = buf.len() / N_CHANNELS;
-                    if buffer_size == 0 {
-                        return Err(DecodingError::format("odd-sized buffer"));
-                    }
-                    if self.buffer.len() < buffer_size {
-                        self.buffer.resize(buffer_size, 0);
-                    }
-                    &mut self.buffer[..buffer_size]
-                }
-            };
-            match data_callback(&mut OutputBuffer::Slice(decode_into)) {
-                Ok(0) => return Ok(original_len - buf.len()),
-                Ok(bytes_decoded) => {
-                    match self.color_output {
-                        ColorOutput::RGBA => {
-                            let transparent = current_frame.transparent;
-                            let palette: &[u8] = current_frame
-                                .palette
-                                .as_deref()
-                                .or(self.global_palette.as_deref())
-                                .unwrap_or_default(); // next_frame_info already checked it won't happen
-
-                            let (pixels, rest) = buf.split_at_mut(bytes_decoded * N_CHANNELS);
-                            buf = rest;
-
-                            for (rgba, idx) in pixels
-                                .chunks_exact_mut(N_CHANNELS)
-                                .zip(self.buffer.iter().copied().take(bytes_decoded))
-                            {
-                                let plte_offset = PLTE_CHANNELS * idx as usize;
-                                if let Some(colors) =
-                                    palette.get(plte_offset..plte_offset + PLTE_CHANNELS)
-                                {
-                                    rgba[0] = colors[0];
-                                    rgba[1] = colors[1];
-                                    rgba[2] = colors[2];
-                                    rgba[3] = if let Some(t) = transparent {
-                                        if t == idx { 0x00 } else { 0xFF }
-                                    } else {
-                                        0xFF
-                                    };
-                                }
-                            }
-                        }
-                        ColorOutput::Indexed => {
-                            buf = &mut buf[bytes_decoded..];
-                        }
-                    }
-                    if buf.is_empty() {
-                        return Ok(original_len);
-                    }
-                }
-                Err(DecodingError::UnexpectedEof) => {
-                    return Ok(original_len - buf.len());
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    }
-
-    pub(crate) fn global_palette(&self) -> Option<&[u8]> {
-        self.global_palette.as_deref()
-    }
-
-    pub(crate) fn set_global_palette(&mut self, palette: Vec<u8>) {
-        self.global_palette = if !palette.is_empty() {
-            Some(palette)
-        } else {
-            None
-        };
-    }
-
-    /// Applies deinterlacing
-    ///
-    /// Set `frame.interlaced = false` afterwards if you're putting the buffer back into the `Frame`
-    pub(crate) fn read_into_buffer(
-        &mut self,
-        frame: &Frame<'_>,
-        buf: &mut [u8],
-        data_callback: FillBufferCallback<'_>,
-    ) -> Result<(), DecodingError> {
-        if frame.interlaced {
-            let width = self.line_length(frame);
-            let mut row_iter = InterlaceIterator {
-                len: frame.height,
-                next: 0,
-                pass: Pass(0),
-            };
-            let mut truncated = false;
-            for (row, pass) in &mut row_iter {
-                // this can't overflow 32-bit, because row never equals (maximum) height
-                let start = row * width;
-                // Handle a too-small buffer and 32-bit usize overflow without panicking
-                let line = buf
-                    .get_mut(start..)
-                    .and_then(|b| b.get_mut(..width))
-                    .ok_or_else(|| DecodingError::format("buffer too small"))?;
-                let filled = self.fill_buffer(frame, line, data_callback)?;
-                if filled < line.len() {
-                    truncated = true;
-                    match pass.0 {
-                        0 => line[filled..].fill(0),
-                        1 => buf.copy_within((row - 4) * width..(row - 4) * width + width, start),
-                        2 => buf.copy_within((row - 2) * width..(row - 2) * width + width, start),
-                        3 => buf.copy_within((row - 1) * width..(row - 1) * width + width, start),
-                        _ => unreachable!(),
-                    };
-                }
-            }
-            if truncated {
-                return Err(DecodingError::Truncated);
-            }
-        } else {
-            let buf = self
-                .buffer_size(frame)
-                .and_then(|buffer_size| buf.get_mut(..buffer_size))
+        let mut truncated = false;
+        for (row, pass) in &mut row_iter {
+            // this can't overflow 32-bit, because row never equals (maximum) height
+            let start = row * width;
+            // Handle a too-small buffer and 32-bit usize overflow without panicking
+            let line = buf
+                .get_mut(start..)
+                .and_then(|b| b.get_mut(..width))
                 .ok_or_else(|| DecodingError::format("buffer too small"))?;
-            let filled = self.fill_buffer(frame, buf, data_callback)?;
-            if filled < buf.len() {
-                // Once MSRV is >= 1.95:
-                // core::hint::cold_path();
-                buf[filled..].fill(0);
-                return Err(DecodingError::Truncated);
+            let filled = if truncated {
+                0
+            } else {
+                fill_buffer(line, data_callback)?
+            };
+            if filled < line.len() {
+                truncated = true;
+                match pass.0 {
+                    0 => line[filled..].fill(0),
+                    1 => buf.copy_within((row - 4) * width..(row - 4) * width + width, start),
+                    2 => buf.copy_within((row - 2) * width..(row - 2) * width + width, start),
+                    3 => buf.copy_within((row - 1) * width..(row - 1) * width + width, start),
+                    _ => unreachable!(),
+                };
             }
-        };
-        Ok(())
-    }
+        }
+        if truncated {
+            return Err(DecodingError::Truncated);
+        }
+    } else {
+        let buf = usize::from(frame.width)
+            .checked_mul(usize::from(frame.height))
+            .and_then(|buffer_size| buf.get_mut(..buffer_size))
+            .ok_or_else(|| DecodingError::format("buffer too small"))?;
+        let filled = fill_buffer(buf, data_callback)?;
+        if filled < buf.len() {
+            // Once MSRV is >= 1.95:
+            // core::hint::cold_path();
+            buf[filled..].fill(0);
+            return Err(DecodingError::Truncated);
+        }
+    };
+    Ok(())
 }
 
 /// Represents one of the four GIF interlace passes.

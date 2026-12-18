@@ -27,7 +27,7 @@ default = ["std", "zenquant"]
 # zencodec/std: lets `ErrorCategory::Io`'s `CodecIoKind` carry the real
 # `std::io::ErrorKind` (via `CodecIoKind::from`) instead of only the opaque
 # no_std-safe form — used by `GifError`'s `CategorizedError` impl below.
-std = ["gif/std", "enough/std", "whereat/std", "zencodec/std", "dep:linear-srgb", "dep:garb", "dep:zenmeta"]
+std = ["weezl/std", "enough/std", "whereat/std", "zencodec/std", "dep:linear-srgb", "dep:garb", "dep:zenmeta"]
 # zencodec is now a REQUIRED, always-on dependency (no cargo feature). The
 # std-only codec glue (GifEncoderConfig/GifDecoderConfig + the CategorizedError /
 # SourceEncodingDetails impls) is gated on the existing `std` feature — which the
@@ -57,8 +57,8 @@ color_quant = ["dep:color_quant"]
 imgref-interop = ["imgref"]
 
 [dependencies]
-# Core GIF codec (no_std compatible with alloc)
-gif = { version = "0.14.2", default-features = false }
+# LZW core for the private image-gif implementation.
+weezl = { version = "0.2.1", default-features = false, features = ["alloc"] }
 
 # Error tracing for production debugging (no_std compatible)
 whereat = { version = "0.1.5", default-features = false }
@@ -94,6 +94,8 @@ rgb = "0.8.53"
 imgref = { version = "1.12.3", optional = true }
 
 [dev-dependencies]
+# Independent fixtures and benchmark baseline. Production uses the private module.
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
 # Testing
 # zencodec-testkit: companion crate providing conformance checks
 # (e.g. `check_decode_truncation_series`).
@@ -105,8 +107,6 @@ zenutils-fuzz = "0.1.0"
 imgref = "1.12.3"
 codec-corpus = "1.1.0"
 archmage = { version = "0.9.33", features = ["std", "testable_dispatch"] }
-# LZW oracle for the inventory tests: the same LZW implementation used by gif
-weezl = "0.2.1"
 
 # Dependencies that don't work on wasm32
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

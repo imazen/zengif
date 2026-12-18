@@ -1,6 +1,5 @@
 //! # Minimal gif encoder
 
-use alloc::borrow::Cow;
 use alloc::fmt;
 use alloc::vec::Vec;
 use std::error;
@@ -9,8 +8,8 @@ use std::io::Write;
 
 use weezl::{BitOrder, encode::Encoder as LzwEncoder};
 
-use crate::common::{AnyExtension, Block, DisposalMethod, Extension, Frame};
-use crate::traits::WriteBytesExt;
+use crate::gif::common::{Block, DisposalMethod, Extension, Frame};
+use crate::gif::traits::WriteBytesExt;
 
 /// The image has incorrect properties, making it impossible to encode as a gif.
 #[derive(Debug)]
@@ -20,8 +19,6 @@ pub enum EncodingFormatError {
     TooManyColors,
     /// The image has no color palette which is required.
     MissingColorPalette,
-    /// LZW data is not valid for GIF. This may happen when wrong buffer is given to `write_lzw_pre_encoded_frame`
-    InvalidMinCodeSize,
 }
 
 impl error::Error for EncodingFormatError {}
@@ -34,7 +31,6 @@ impl fmt::Display for EncodingFormatError {
                 fmt,
                 "the GIF format requires a color palette but none was given"
             ),
-            Self::InvalidMinCodeSize => write!(fmt, "LZW data is invalid"),
         }
     }
 }
@@ -271,14 +267,11 @@ impl<W: Write> Encoder<W> {
         let (&min_code_size, data) = data_with_min_code_size.split_first().unwrap_or((&2, &[]));
         writer.write_le(min_code_size)?;
 
-        // Write blocks. `chunks_exact` seems to be slightly faster
-        // than `chunks` according to both Rust docs and benchmark results.
-        let mut iter = data.chunks_exact(0xFF);
-        for full_block in iter.by_ref() {
+        let (full, last_block) = data.as_chunks::<0xFF>();
+        for full_block in full {
             writer.write_le(0xFFu8)?;
             writer.write_all(full_block)?;
         }
-        let last_block = iter.remainder();
         if !last_block.is_empty() {
             writer.write_le(last_block.len() as u8)?;
             writer.write_all(last_block)?;
@@ -349,47 +342,6 @@ impl<W: Write> Encoder<W> {
         writer.write_le(0u8).map_err(Into::into)
     }
 
-    /// Writes a raw extension to the image.
-    ///
-    /// This method can be used to write an unsupported extension to the file. `func` is the extension
-    /// identifier (e.g. `Extension::Application as u8`). `data` are the extension payload blocks. If any
-    /// contained slice has a lenght > 255 it is automatically divided into sub-blocks.
-    pub fn write_raw_extension(
-        &mut self,
-        func: AnyExtension,
-        data: &[&[u8]],
-    ) -> Result<(), EncodingError> {
-        let writer = self.writer()?;
-        writer.write_le(Block::Extension as u8)?;
-        writer.write_le(func.0)?;
-        for block in data {
-            for chunk in block.chunks(0xFF) {
-                writer.write_le(chunk.len() as u8)?;
-                writer.write_all(chunk)?;
-            }
-        }
-        Ok(writer.write_le(0u8)?)
-    }
-
-    /// Writes a frame to the image, but expects `Frame.buffer` to contain LZW-encoded data
-    /// from [`Frame::make_lzw_pre_encoded`].
-    ///
-    /// Note: This function also writes a control extension if necessary.
-    pub fn write_lzw_pre_encoded_frame(&mut self, frame: &Frame<'_>) -> Result<(), EncodingError> {
-        // empty data is allowed
-        if let Some(&min_code_size) = frame.buffer.first() {
-            if min_code_size > 11 || min_code_size < 2 {
-                return Err(EncodingError::Format(
-                    EncodingFormatError::InvalidMinCodeSize,
-                ));
-            }
-        }
-
-        self.write_frame_header(frame)?;
-        let writer = self.writer()?;
-        Self::write_encoded_image_block(writer, &frame.buffer)
-    }
-
     /// Writes the logical screen desriptor
     fn write_screen_desc(&mut self, flags: u8) -> Result<(), EncodingError> {
         let mut tmp = tmp_buf::<13>();
@@ -454,18 +406,6 @@ fn lzw_encode(data: &[u8], buffer: &mut Vec<u8>) {
     buffer.truncate(len + 1);
 }
 
-impl Frame<'_> {
-    /// Replace frame's buffer with a LZW-compressed one for use with [`Encoder::write_lzw_pre_encoded_frame`].
-    ///
-    /// Frames can be compressed in any order, separately from the `Encoder`, which can be used to compress frames in parallel.
-    pub fn make_lzw_pre_encoded(&mut self) {
-        let mut buffer = Vec::new();
-        buffer.try_reserve(self.buffer.len() / 2).expect("OOM");
-        lzw_encode(&self.buffer, &mut buffer);
-        self.buffer = Cow::Owned(buffer);
-    }
-}
-
 /// GIF encoder.
 pub struct Encoder<W: Write> {
     w: Option<W>,
@@ -476,17 +416,9 @@ pub struct Encoder<W: Write> {
 }
 
 impl<W: Write> Drop for Encoder<W> {
-    #[cfg(feature = "raii_no_panic")]
     fn drop(&mut self) {
         if self.w.is_some() {
             let _ = self.write_trailer();
-        }
-    }
-
-    #[cfg(not(feature = "raii_no_panic"))]
-    fn drop(&mut self) {
-        if self.w.is_some() {
-            self.write_trailer().unwrap();
         }
     }
 }

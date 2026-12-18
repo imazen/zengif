@@ -6,6 +6,9 @@
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 
+#[cfg(feature = "std")]
+use crate::gif;
+
 use whereat::at;
 
 use crate::disposal::Disposal;
@@ -129,7 +132,7 @@ pub struct Screen {
     height: u16,
 
     /// Current canvas pixels (RGBA).
-    pixels: Vec<Rgba>,
+    canvas: Option<zenpixels::PixelBuf>,
 
     /// Global palette (if any).
     global_palette: Option<Palette>,
@@ -143,16 +146,12 @@ pub struct Screen {
     /// Reference to stats for memory tracking.
     /// We store sizes but track via Stats passed to methods.
     canvas_bytes: usize,
-
-    /// Whether [`Screen::process_frame_take`] has moved the canvas out.
-    ///
-    /// Once it has, `pixels` is empty and every compositing entry point must
-    /// refuse rather than index it — `process_frame_in_place` would slice an
-    /// empty buffer and panic, which is what the obvious
-    /// `while let Some(f) = decoder.next_frame_take()? {}` loop used to do on
-    /// frame 2 of any multi-frame GIF.
-    canvas_taken: bool,
 }
+
+// The canvas is always created here with owned storage. Shared access only
+// lends immutable pixels; mutation requires &mut Screen.
+impl core::panic::UnwindSafe for Screen {}
+impl core::panic::RefUnwindSafe for Screen {}
 
 impl Screen {
     /// Bytes the RGBA canvas of a `width`×`height` screen charges against
@@ -198,12 +197,19 @@ impl Screen {
         Ok(Self {
             width,
             height,
-            pixels,
+            canvas: Some(
+                zenpixels::PixelBuf::from_pod_bytes(
+                    pixels,
+                    width.into(),
+                    height.into(),
+                    zenpixels::PixelFormat::RGBA8_SRGB,
+                )
+                .expect("validated dimensions match the packed RGBA allocation"),
+            ),
             global_palette,
             background,
             disposal: Disposal::default(),
             canvas_bytes,
-            canvas_taken: false,
         })
     }
 
@@ -214,7 +220,7 @@ impl Screen {
     /// previous frame's pixels — which disposal and transparency both read — now
     /// belongs to the caller.
     pub fn is_canvas_taken(&self) -> bool {
-        self.canvas_taken
+        self.canvas.is_none()
     }
 
     /// Get canvas width.
@@ -229,7 +235,35 @@ impl Screen {
 
     /// Get the current canvas pixels.
     pub fn pixels(&self) -> &[Rgba] {
-        &self.pixels
+        self.canvas.as_ref().map_or(&[], |canvas| {
+            canvas
+                .as_contiguous_transmute()
+                .expect("packed RGBA canvas")
+        })
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn canvas_view(&self) -> zenpixels::PixelView<'_> {
+        self.canvas.as_ref().expect("canvas is present").as_view()
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn copy_canvas(&self) -> Result<zenpixels::PixelBuf> {
+        self.canvas
+            .as_ref()
+            .expect("canvas is present")
+            .try_clone()
+            .map_err(|_| {
+                at!(GifError::AllocationFailed {
+                    requested: self.canvas_bytes as u64
+                })
+            })
+    }
+
+    pub(crate) fn take_canvas(&mut self, stats: &Stats) -> zenpixels::PixelBuf {
+        let pixels = self.canvas.take().expect("canvas is present");
+        stats.track_dealloc(self.canvas_bytes);
+        pixels
     }
 
     /// Get the global palette.
@@ -256,13 +290,13 @@ impl Screen {
         limits: &Limits,
     ) -> Result<(usize, u16)> {
         // 0. Refuse if the canvas was handed to a caller by
-        //    `process_frame_take`. `self.pixels` is empty in that state, so the
+        //    `process_frame_take`. the canvas is absent in that state, so the
         //    blit below would slice an empty buffer and panic — and disposal
         //    would read a canvas that no longer holds the previous frame even if
         //    it did not. Every compositing entry point funnels through here, so
         //    this one guard covers `next_frame`, `next_frame_take` and
         //    `with_next_frame` alike.
-        if self.canvas_taken {
+        if self.is_canvas_taken() {
             return Err(at!(GifError::InvalidDecoderState {
                 message: "the compositing canvas was moved out by \
                           process_frame_take / next_frame_take, which are \
@@ -270,10 +304,6 @@ impl Screen {
                           or with_next_frame to iterate a multi-frame GIF",
             }));
         }
-
-        // 1. Apply disposal from previous frame
-        self.disposal
-            .apply(&mut self.pixels, self.width, self.background, stats);
 
         // 2. Build a 256-entry palette lookup table for bounds-check-free indexing.
         // `Palette::lookup_table()` fills unused slots with TRANSPARENT so every
@@ -290,6 +320,17 @@ impl Screen {
         let (left, top, width, height) =
             self.clip_frame_bounds(frame.left, frame.top, frame.width, frame.height);
 
+        let mut view = self
+            .canvas
+            .as_mut()
+            .expect("canvas is present")
+            .as_view_mut();
+        let canvas = view
+            .as_contiguous_transmute_mut::<Rgba>()
+            .expect("packed RGBA canvas");
+        self.disposal
+            .apply(canvas, self.width, self.background, stats);
+
         // 4. Set up disposal for this frame (before blitting)
         self.disposal = Disposal::new(
             frame.disposal,
@@ -297,7 +338,7 @@ impl Screen {
             top,
             width,
             height,
-            &self.pixels,
+            canvas,
             self.width,
             stats,
             limits,
@@ -326,7 +367,7 @@ impl Screen {
                     }
                     let frame_row = &frame.pixels[frame_row_start..frame_row_end];
                     let canvas_row =
-                        &mut self.pixels[canvas_row_start..canvas_row_start + frame_row.len()];
+                        &mut canvas[canvas_row_start..canvas_row_start + frame_row.len()];
 
                     expand_palette_row_transparent(canvas_row, frame_row, &lut, transparent_idx);
                 }
@@ -343,7 +384,7 @@ impl Screen {
                     }
                     let frame_row = &frame.pixels[frame_row_start..frame_row_end];
                     let canvas_row =
-                        &mut self.pixels[canvas_row_start..canvas_row_start + frame_row.len()];
+                        &mut canvas[canvas_row_start..canvas_row_start + frame_row.len()];
 
                     expand_palette_row(canvas_row, frame_row, &lut);
                 }
@@ -375,21 +416,21 @@ impl Screen {
         // Create the composed frame (copy of current canvas). Sized from the
         // canvas (bounded by the validated screen dims, scales per frame) →
         // default fallible; an explicit `Infallible` reserves directly.
-        let composed_bytes = self.pixels.len() * core::mem::size_of::<Rgba>();
+        let composed_bytes = core::mem::size_of_val(self.pixels());
         stats.try_alloc(composed_bytes, limits)?;
 
         let mut composed_pixels = Vec::new();
         if crate::alloc_util::resolve_fallible(limits.alloc_pref, true) {
-            if composed_pixels.try_reserve(self.pixels.len()).is_err() {
+            if composed_pixels.try_reserve(self.pixels().len()).is_err() {
                 stats.track_dealloc(composed_bytes); // Undo tracking
                 return Err(whereat::at!(crate::error::GifError::AllocationFailed {
                     requested: composed_bytes as u64
                 }));
             }
         } else {
-            composed_pixels.reserve(self.pixels.len());
+            composed_pixels.reserve(self.pixels().len());
         }
-        composed_pixels.extend_from_slice(&self.pixels);
+        composed_pixels.extend_from_slice(self.pixels());
 
         // Get effective palette (local if present, else global)
         let effective_palette = frame
@@ -447,19 +488,10 @@ impl Screen {
         // Process frame in place (does all the compositing work)
         let (index, delay) = self.process_frame_in_place(frame, stats, limits)?;
 
-        // Move the canvas pixels out instead of cloning (zero-copy).
-        // The screen's canvas is left empty — further compositing would read a
-        // buffer that no longer holds the previous frame — so the screen is
-        // marked taken and every later compositing call returns
-        // `InvalidDecoderState` instead of indexing an empty slice.
-        let composed_pixels = core::mem::take(&mut self.pixels);
-        self.canvas_taken = true;
-
-        // The canvas now belongs to the caller, so the decoder is no longer
-        // holding those bytes. `Screen::dealloc` releases the same charge when a
-        // screen that still owns its canvas is dropped; releasing here keeps the
-        // two paths from double-counting or leaking the charge.
-        stats.track_dealloc(self.canvas_bytes);
+        let composed_pixels = self
+            .take_canvas(stats)
+            .into_vec_zero_copy::<Rgba>()
+            .unwrap_or_else(|_| unreachable!("canvas owns its original packed RGBA allocation"));
 
         // Get effective palette (local if present, else global)
         let effective_palette = frame
@@ -510,7 +542,13 @@ impl Screen {
     /// Reset the screen to initial state.
     pub fn reset(&mut self, _stats: &Stats) {
         // Fill with background (slice::fill is faster than per-pixel loop)
-        self.pixels.fill(self.background);
+        if let Some(canvas) = self.canvas.as_mut() {
+            canvas
+                .as_view_mut()
+                .as_contiguous_transmute_mut::<Rgba>()
+                .expect("packed RGBA canvas")
+                .fill(self.background);
+        }
 
         // Clear pending disposal
         self.disposal = Disposal::default();
@@ -527,7 +565,7 @@ impl Screen {
     /// released the charge at that point, so this is a no-op for it — calling
     /// both must not double-count the release.
     pub fn dealloc(&self, stats: &Stats) {
-        if self.canvas_taken {
+        if self.is_canvas_taken() {
             return;
         }
         stats.track_dealloc(self.canvas_bytes);

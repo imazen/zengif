@@ -20,9 +20,42 @@
 
 use enough::Unstoppable;
 use std::io::Cursor;
-use zengif::{Decoder, GifError, Limits, decode_gif};
+use zengif::{Decoder, GifError, Limits, Rgba, decode_gif};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/codec-corpus");
+
+#[test]
+fn small_interlaced_frame_decodes_in_display_order() {
+    // Issue #26: two-pixel interlace rows made the old LZW decoder drop input.
+    let gif = [
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x06, 0x00, 0x81, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0xff, 0x2c, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x06, 0x00, 0x40, 0x02, 0x05, 0x8c, 0x71, 0x22, 0x08, 0x05, 0x00, 0x3b,
+    ];
+    let black = Rgba::rgb(0, 0, 0);
+    let red = Rgba::rgb(255, 0, 0);
+    let green = Rgba::rgb(0, 255, 0);
+    let expected = [
+        [red, red],
+        [black, green],
+        [red, red],
+        [green, black],
+        [red, black],
+        [red, black],
+    ];
+
+    let (_, frames, _) = decode_gif(&gif, Limits::default(), &Unstoppable).unwrap();
+    assert_eq!(frames.len(), 1);
+    assert_eq!((frames[0].width, frames[0].height), (2, 6));
+    assert_eq!(frames[0].pixels, expected.as_flattened());
+
+    let mut decoder = Decoder::new(Cursor::new(gif), Limits::default(), &Unstoppable).unwrap();
+    assert_eq!(
+        decoder.next_frame().unwrap().unwrap().pixels,
+        expected.as_flattened()
+    );
+    assert!(decoder.next_frame().unwrap().is_none());
+}
 
 fn corpus(name: &str) -> Vec<u8> {
     let path = format!("{CORPUS}/{name}");
@@ -432,4 +465,53 @@ fn next_frame_and_with_next_frame_agree_under_a_memory_cap() {
         "next_frame and with_next_frame disagreed on how far the same cap goes"
     );
     assert_eq!(via_next, frame_count, "the cap should allow every frame");
+}
+
+#[test]
+fn code_size_one_decodes_consecutive_frames_identically() {
+    // 0x32 encodes clear and the first literal in two bits and the end code in three.
+    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\xff\0".to_vec();
+    let frame = b"\x2c\0\0\0\0\x01\0\x01\0\0\x01\x01\x32\0";
+    gif.extend_from_slice(frame);
+    gif.extend_from_slice(frame);
+    gif.push(0x3b);
+
+    let (_, frames, _) = decode_gif(&gif, Limits::default(), &Unstoppable).unwrap();
+    assert_eq!(frames.len(), 2);
+    for frame in frames {
+        assert_eq!(frame.pixels, [Rgba::rgb(255, 0, 0)]);
+    }
+}
+
+#[test]
+fn animation_metadata_preserves_loop_count_and_comments() {
+    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\xff\0".to_vec();
+    gif.extend_from_slice(b"\x21\xff\x0bANIMEXTS1.0\x03\x01\x03\0\0");
+    gif.extend_from_slice(b"\x21\xfe\x01\xc3\x02\xa9\xff\0");
+    let frame = b"\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0";
+    gif.extend_from_slice(frame);
+    gif.extend_from_slice(frame);
+    gif.extend_from_slice(b"\x21\xfe\x03end\0\x3b");
+
+    let (meta, frames, _) = decode_gif(&gif, Limits::default(), &Unstoppable).unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(meta.repeat, zengif::Repeat::Count(3));
+    assert_eq!(meta.comments, ["é\u{fffd}", "end"]);
+}
+
+#[test]
+fn short_interlaced_frame_is_incomplete_at_data_end() {
+    // A complete one-pixel LZW stream in a four-row frame. The next byte is the trailer.
+    let gif = b"GIF89a\x01\0\x04\0\x80\0\0\xff\0\0\0\xff\0\x2c\0\0\0\0\x01\0\x04\0\x40\x02\x02\x44\x01\0\x3b";
+    let error = decode_gif(gif, Limits::default(), &Unstoppable).unwrap_err();
+    assert!(
+        matches!(error.error(), GifError::UnexpectedEof),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn screen_retains_unwind_safety_traits() {
+    fn assert_traits<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    assert_traits::<zengif::Screen>();
 }

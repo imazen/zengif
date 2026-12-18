@@ -196,7 +196,7 @@ re-encode side.
 
 ## What zengif adds over `gif`
 
-zengif wraps the well-maintained [`gif`](https://crates.io/crates/gif) crate and layers on
+zengif adapts [image-gif](https://github.com/image-rs/image-gif) as a private module and uses [`weezl`](https://crates.io/crates/weezl) for LZW. It adds
 the pieces a service handling untrusted GIF uploads needs:
 
 - **Frame compositing built in** — every decoded frame arrives as a full-canvas RGBA buffer

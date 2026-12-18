@@ -119,6 +119,9 @@ fn lzw_encode(min: u8, px: &[u8], clear_every: usize) -> (Vec<u8>, usize) {
             }
             if *first {
                 *first = false;
+                if min == 1 {
+                    *dec_size += 1;
+                }
                 return;
             }
             if *dec_next < 4096 {
@@ -240,7 +243,6 @@ fn q1_lzw_walk_matches_weezl_differentially() {
     let sizes: &[(u16, u16)] = &[(1, 1), (3, 2), (16, 16), (64, 64), (200, 100)];
     let mut report = Vec::new();
     let mut checked = 0;
-    let mut skipped = 0;
     for min in 1u8..=8 {
         for &(w, h) in sizes {
             for mode in 0..3 {
@@ -256,22 +258,15 @@ fn q1_lzw_walk_matches_weezl_differentially() {
                 let clear_every = if mode == 2 { 50 } else { 0 };
                 let junk = b"JUNK-AFTER-END-CODE: owner=someone";
                 let (g, at, cut, data_end) = lzw_gif(min, w, h, &px, clear_every, junk);
-                // The encoder is only trusted if the real decoder agrees with it.
-                // At min code size 1 GIF LZW cannot express every stream (code 4
-                // does not fit 2 bits); keep only the cases the decoder reproduces.
-                let decoded_ok = native(&g).is_ok_and(|(_, f)| {
-                    f[0].pixels.iter().enumerate().all(|(i, p)| {
-                        let v = px[i];
-                        (p.r, p.g, p.b) == (v, 255 - v, v.wrapping_mul(7))
-                    })
-                });
-                if !decoded_ok {
+                let (_, frames) = native(&g)
+                    .unwrap_or_else(|error| panic!("min {min} {w}x{h} mode {mode}: {error}"));
+                assert_eq!(frames[0].pixels.len(), px.len());
+                for (p, &v) in frames[0].pixels.iter().zip(&px) {
                     assert_eq!(
-                        min, 1,
-                        "min {min} {w}x{h} mode {mode}: encoder disagrees with the decoder"
+                        (p.r, p.g, p.b),
+                        (v, 255 - v, v.wrapping_mul(7)),
+                        "min {min} {w}x{h} mode {mode}"
                     );
-                    skipped += 1;
-                    continue;
                 }
                 let i = inv(&g);
                 let head = part_at(&i, at as u64);
@@ -293,10 +288,7 @@ fn q1_lzw_walk_matches_weezl_differentially() {
             }
         }
     }
-    println!(
-        "{checked} cases ({skipped} min-1 cases the decoder cannot reproduce skipped), {} mismatches",
-        report.len()
-    );
+    println!("{checked} cases, {} mismatches", report.len());
     for r in &report {
         println!("{r}");
     }
@@ -307,10 +299,8 @@ fn q1_lzw_walk_matches_weezl_differentially() {
     );
 }
 
-/// Differential against weezl (the LZW decoder the gif crate runs): for streams weezl's
-/// own encoder produced (min code size 2..=8) and streams from the mirror encoder above
-/// (min code size 1, which weezl's encoder rejects), the head/tail cut must sit exactly
-/// after the byte holding the end code, with the appended junk in the tail.
+/// For streams from weezl's encoder, the head/tail cut must sit exactly after
+/// the byte holding the end code, with the appended junk in the tail.
 #[test]
 fn q1b_lzw_cut_matches_weezl_decoder_consumption() {
     use weezl::{BitOrder, decode::Decoder, encode::Encoder};
@@ -329,21 +319,12 @@ fn q1b_lzw_cut_matches_weezl_decoder_consumption() {
                         }
                     })
                     .collect();
-                let stream = if min >= 2 {
-                    Encoder::new(BitOrder::Lsb, min).encode(&px).unwrap()
-                } else {
-                    lzw_encode(min, &px, 0).0
-                };
-                // weezl must reproduce the pixels from the stream we cut.
-                if Decoder::new(BitOrder::Lsb, min)
-                    .decode(&stream)
-                    .ok()
-                    .as_deref()
-                    != Some(&px[..])
-                {
-                    assert_eq!(min, 1, "weezl rejects its own encoder's stream");
-                    continue;
-                }
+                let stream = Encoder::new(BitOrder::Lsb, min).encode(&px).unwrap();
+                assert_eq!(
+                    Decoder::new(BitOrder::Lsb, min).decode(&stream).unwrap(),
+                    px,
+                    "min {min} px {npx} mode {mode}"
+                );
                 // Square-ish frame of exactly npx pixels on a (w x h) screen.
                 // Rows of at most 200 pixels: the decoder's default limits refuse a screen
                 // wider than 16,384.
@@ -384,7 +365,7 @@ fn q1b_lzw_cut_matches_weezl_decoder_consumption() {
             }
         }
     }
-    assert!(cases >= 60, "only {cases} cases ran");
+    assert_eq!(cases, 80);
 }
 
 /// EOI before the pixel count: the gif crate errors ("image truncated"); the
@@ -792,11 +773,11 @@ fn q13_lct_of_a_fatal_frame_is_not_read() {
     assert_eq!(part_at(&i, lct as u64).disposition(), D::Skipped, "{i}");
 }
 
-/// Round 3 differential: random LZW streams (valid weezl-encoded for min 2..=8,
-/// mirror-encoded for min 1, bit-flipped, truncated, short/long pixel counts,
+/// Round 3 differential: random LZW streams (weezl-encoded for min 1..=8,
+/// bit-flipped, truncated, short/long pixel counts,
 /// random payloads, junk after the end code) wrapped in a one-frame GIF. The
 /// inventory's verdict on the frame's image data must agree with the real
-/// decoder (gif crate on weezl): `Malformed` exactly when decoding fails. The
+/// decoder: `Malformed` exactly when decoding fails. The
 /// one tolerated difference is the safe direction: the walker says `Malformed`
 /// where the decoder succeeds because it never reads a code that sits beyond a
 /// chunk boundary.
@@ -828,11 +809,7 @@ fn q14_walker_agrees_with_the_decoder_on_random_streams() {
                 }
             })
             .collect();
-        let mut raw = if min >= 2 {
-            Encoder::new(BitOrder::Lsb, min).encode(&px).unwrap()
-        } else {
-            lzw_encode(min, &px, 0).0
-        };
+        let mut raw = Encoder::new(BitOrder::Lsb, min).encode(&px).unwrap();
         let kind = rng.next() % 6;
         let total = match kind {
             1 => npx + 1 + (rng.next() % 50) as usize,
@@ -908,4 +885,42 @@ fn q14_walker_agrees_with_the_decoder_on_random_streams() {
         "{safe_dir} walker-stricter cases of {iters}"
     );
     assert!(complete > iters / 5 && short_or_bad > iters / 5);
+}
+
+#[test]
+fn one_bit_streams_preserve_pixels_in_narrow_interlaced_frames() {
+    use weezl::{BitOrder, encode::Encoder};
+
+    let colors = [zengif::Rgba::rgb(255, 0, 0), zengif::Rgba::rgb(0, 0, 255)];
+    let mut rng = Rng(0xB17);
+    for width in 1u8..=5 {
+        for height in 2u8..=20 {
+            let mut gif = header(width);
+            gif[8] = height;
+            gif.extend_from_slice(&[0x2c, 0, 0, 0, 0, width, 0, height, 0, 0x40, 1]);
+            let pixels: Vec<u8> = (0..usize::from(width) * usize::from(height))
+                .map(|_| u8::from(rng.next().is_multiple_of(5)))
+                .collect();
+            let compressed = Encoder::new(BitOrder::Lsb, 1).encode(&pixels).unwrap();
+            gif.extend_from_slice(&sub_block(&compressed, compressed.len()).0);
+            gif.extend_from_slice(&[0, 0x3b]);
+
+            let mut flat = gif.clone();
+            flat[28] = 0;
+            assert!(native(&flat).is_ok(), "non-interlaced {width}x{height}");
+            let (_, frames) =
+                native(&gif).unwrap_or_else(|error| panic!("{width}x{height}: {error}"));
+            let rows = (0..height)
+                .step_by(8)
+                .chain((4..height).step_by(8))
+                .chain((2..height).step_by(4))
+                .chain((1..height).step_by(2));
+            for (row, expected) in rows.zip(pixels.chunks_exact(usize::from(width))) {
+                let offset = usize::from(row) * usize::from(width);
+                for (x, &index) in expected.iter().enumerate() {
+                    assert_eq!(frames[0].pixels[offset + x], colors[index as usize]);
+                }
+            }
+        }
+    }
 }

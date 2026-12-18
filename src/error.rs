@@ -3,6 +3,9 @@
 #[cfg(not(feature = "std"))]
 use alloc::string::String;
 
+#[cfg(feature = "std")]
+use crate::gif;
+
 use whereat::At;
 
 /// Result type alias using `At<GifError>` for automatic location tracking.
@@ -358,8 +361,8 @@ impl From<std::io::Error> for GifError {
 // Conversion from gif crate errors (only available with std feature,
 // since gif crate's error types require std)
 #[cfg(feature = "std")]
-impl From<gif::DecodingError> for GifError {
-    fn from(err: gif::DecodingError) -> Self {
+impl GifError {
+    pub(crate) fn from_gif_decode(err: gif::DecodingError) -> Self {
         use gif::DecodingError;
         match err {
             DecodingError::Format(msg) => GifError::GifCrate {
@@ -378,7 +381,7 @@ impl From<gif::DecodingError> for GifError {
             // the same way `UnexpectedEof` does (never as opaque `GifCrate`/
             // MalformedImage, which would misattribute a short read as corrupt
             // input instead of incomplete input).
-            DecodingError::EndCodeNotFound => GifError::UnexpectedEof,
+            DecodingError::EndCodeNotFound | DecodingError::Truncated => GifError::UnexpectedEof,
             // Real allocator failure (the `gif` crate could not internally
             // allocate a buffer) — distinct from a *configured* memory cap below.
             DecodingError::OutOfMemory => GifError::AllocationFailed { requested: 0 },
@@ -395,17 +398,6 @@ impl From<gif::DecodingError> for GifError {
             // fails, and `MalformedLzw` is the variant a caller matches on for
             // it — routing it to the opaque `GifCrate` catch-all meant that
             // variant was never constructed and callers had to string-match.
-            //
-            // No detail is lost by the `&'static str`: `weezl::LzwError` has
-            // exactly one variant and these messages are its own `Display`
-            // output verbatim.
-            // The payload's own type (`weezl::LzwError`) is not nameable here —
-            // the `gif` crate does not re-export it and zengif does not depend
-            // on weezl directly — so the message is a constant rather than a
-            // match. weezl 0.2.1's `LzwError` has exactly one variant,
-            // `InvalidCode`, whose `Display` is this string verbatim, so nothing
-            // is lost today; were it to gain variants, the categorisation would
-            // stay correct and only the message would be less specific.
             DecodingError::LzwError(_) => GifError::MalformedLzw {
                 message: "invalid code in LZW stream",
             },
@@ -422,8 +414,8 @@ impl From<gif::DecodingError> for GifError {
 }
 
 #[cfg(feature = "std")]
-impl From<gif::EncodingError> for GifError {
-    fn from(err: gif::EncodingError) -> Self {
+impl GifError {
+    pub(crate) fn from_gif_encode(err: gif::EncodingError) -> Self {
         use gif::EncodingError;
         match err {
             EncodingError::Format(msg) => GifError::GifCrate {
@@ -859,15 +851,15 @@ mod tests {
             CategorizedError, ImageError as Img, LimitKind as L, ResourceError as Res,
         };
 
-        let end_code: GifError = gif::DecodingError::EndCodeNotFound.into();
+        let end_code: GifError = GifError::from_gif_decode(gif::DecodingError::EndCodeNotFound);
         assert!(matches!(end_code, GifError::UnexpectedEof));
         assert_eq!(end_code.category(), C::Image(Img::UnexpectedEof));
 
-        let real_oom: GifError = gif::DecodingError::OutOfMemory.into();
+        let real_oom: GifError = GifError::from_gif_decode(gif::DecodingError::OutOfMemory);
         assert!(matches!(real_oom, GifError::AllocationFailed { .. }));
         assert_eq!(real_oom.category(), C::Resource(Res::OutOfMemory));
 
-        let configured_cap: GifError = gif::DecodingError::MemoryLimit.into();
+        let configured_cap: GifError = GifError::from_gif_decode(gif::DecodingError::MemoryLimit);
         assert!(matches!(
             configured_cap,
             GifError::MemoryLimitExceeded { .. }

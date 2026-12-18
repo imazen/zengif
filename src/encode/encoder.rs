@@ -18,6 +18,7 @@ use super::config::default_buffer_frames;
 use super::palette::compute_remap_rmse;
 use super::palette::{ScratchBuffer, compute_frame_diff_pooled};
 use super::{EncodeRequest, EncoderConfig};
+use crate::gif;
 use crate::stop::AnimationStops;
 use crate::{
     GifError, Limits, Result, Stats,
@@ -26,6 +27,19 @@ use crate::{
 use enough::Stop;
 use std::borrow::Cow;
 use whereat::at;
+
+fn rgba(buf: &zenpixels::PixelBuf) -> &[Rgba] {
+    buf.as_contiguous_transmute()
+        .expect("packed RGBA encode canvas")
+}
+
+struct PackedFrame {
+    pixels: zenpixels::PixelBuf,
+    width: u16,
+    height: u16,
+    delay: u16,
+    palette: Option<crate::Palette>,
+}
 
 /// Streaming GIF encoder.
 ///
@@ -85,11 +99,11 @@ pub struct Encoder<'a> {
     config: Cow<'a, EncoderConfig>,
 
     /// Previous frame for transparency optimization.
-    previous_frame: Option<Vec<Rgba>>,
+    previous_frame: Option<zenpixels::PixelBuf>,
 
     /// One full display canvas of lookahead: GIF erasure is specified on
     /// the preceding frame, before the next frame's transparent pixels draw.
-    pending_frame: Option<FrameInput>,
+    pending_frame: Option<PackedFrame>,
     first_frame_has_alpha: Option<bool>,
 
     /// Frame index.
@@ -121,7 +135,7 @@ pub struct Encoder<'a> {
         feature = "quantizr",
         feature = "color_quant"
     ))]
-    buffered_frames: Vec<FrameInput>,
+    buffered_frames: Vec<PackedFrame>,
 
     /// Current buffered memory in bytes.
     #[cfg(any(
@@ -244,14 +258,14 @@ impl<'a> Encoder<'a> {
             let has_global = !global_pal_bytes.is_empty();
 
             let mut enc = gif::Encoder::new(Vec::new(), width, height, &global_pal_bytes)
-                .map_err(|e| at!(GifError::from(e)))?;
+                .map_err(|e| at!(GifError::from_gif_encode(e)))?;
 
             enc.set_repeat(match config.repeat {
                 Repeat::Once => gif::Repeat::Finite(0),
                 Repeat::Infinite => gif::Repeat::Infinite,
                 Repeat::Count(n) => gif::Repeat::Finite(n),
             })
-            .map_err(|e| at!(GifError::from(e)))?;
+            .map_err(|e| at!(GifError::from_gif_encode(e)))?;
 
             (Some(enc), Vec::new(), has_global)
         };
@@ -478,7 +492,7 @@ impl<'a> Encoder<'a> {
 
         self.has_global_palette = !global_palette.is_empty();
         let enc = gif::Encoder::new(buffer, self.width, self.height, global_palette)
-            .map_err(|e| at!(GifError::from(e)))?;
+            .map_err(|e| at!(GifError::from_gif_encode(e)))?;
         self.encoder = Some(enc);
         Ok(())
     }
@@ -512,7 +526,7 @@ impl<'a> Encoder<'a> {
 
         self.encoder_mut()?
             .write_extension(gif::ExtensionData::Repetitions(repeat))
-            .map_err(|e| at!(GifError::from(e)))?;
+            .map_err(|e| at!(GifError::from_gif_encode(e)))?;
 
         self.repeat_written = true;
         Ok(())
@@ -535,6 +549,54 @@ impl<'a> Encoder<'a> {
     /// Invalid dimensions or limits reject before acceptance. An encode failure
     /// poisons this writer because it may have emitted partial output.
     pub fn add_frame_with_stop(&mut self, input: FrameInput, stop: &dyn Stop) -> Result<()> {
+        self.add_prepared_frame(stop, input.width, input.height, input.pixels.len(), || {
+            let pixels = zenpixels::PixelBuf::from_pod_bytes(
+                input.pixels,
+                input.width.into(),
+                input.height.into(),
+                zenpixels::PixelFormat::RGBA8_SRGB,
+            )
+            .expect("validated dimensions match the packed RGBA allocation");
+            PackedFrame {
+                pixels,
+                width: input.width,
+                height: input.height,
+                delay: input.delay,
+                palette: input.palette,
+            }
+        })
+    }
+
+    pub(crate) fn add_pixel_frame(
+        &mut self,
+        pixels: zenpixels::PixelBuf,
+        width: u16,
+        height: u16,
+        delay: u16,
+        stop: &dyn Stop,
+    ) -> Result<()> {
+        let len = rgba(&pixels).len();
+        debug_assert_eq!(
+            (pixels.width(), pixels.height()),
+            (u32::from(width), u32::from(height))
+        );
+        self.add_prepared_frame(stop, width, height, len, || PackedFrame {
+            pixels,
+            width,
+            height,
+            delay,
+            palette: None,
+        })
+    }
+
+    fn add_prepared_frame(
+        &mut self,
+        stop: &dyn Stop,
+        width: u16,
+        height: u16,
+        len: usize,
+        prepare: impl FnOnce() -> PackedFrame,
+    ) -> Result<()> {
         let stop = AnimationStops(self.stop, stop);
         let stop: &dyn Stop = &stop;
         if self.failed {
@@ -542,25 +604,24 @@ impl<'a> Encoder<'a> {
                 message: "GIF encoder failed during an earlier frame"
             }));
         }
-        // Check cancellation
         stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
 
-        // Validate dimensions
-        if input.width != self.width || input.height != self.height {
+        if width != self.width || height != self.height {
             return Err(at!(GifError::FrameDimensionMismatch {
                 expected_width: self.width,
                 expected_height: self.height,
-                actual_width: input.width,
-                actual_height: input.height,
+                actual_width: width,
+                actual_height: height,
             }));
         }
         let expected = usize::from(self.width) * usize::from(self.height);
-        if input.pixels.len() != expected {
+        if len != expected {
             return Err(at!(GifError::FrameBufferLength {
                 expected,
-                actual: input.pixels.len(),
+                actual: len
             }));
         }
+        let input = prepare();
 
         // Check frame count (including buffered frames)
         // Count total frames including buffered ones
@@ -605,9 +666,9 @@ impl<'a> Encoder<'a> {
         result
     }
 
-    fn accept_frame(&mut self, input: FrameInput, stop: &dyn Stop) -> Result<()> {
+    fn accept_frame(&mut self, input: PackedFrame, stop: &dyn Stop) -> Result<()> {
         if self.first_frame_has_alpha.is_none() {
-            self.first_frame_has_alpha = Some(input.pixels.iter().any(|p| p.a < 255));
+            self.first_frame_has_alpha = Some(rgba(&input.pixels).iter().any(|p| p.a < 255));
         }
         // Handle shared palette buffering mode
         #[cfg(any(
@@ -646,12 +707,12 @@ impl<'a> Encoder<'a> {
         feature = "quantizr",
         feature = "color_quant"
     ))]
-    fn buffer_frame(&mut self, input: FrameInput, stop: &dyn Stop) -> Result<()> {
+    fn buffer_frame(&mut self, input: PackedFrame, stop: &dyn Stop) -> Result<()> {
         // Compute buffered bytes for this frame with checked arithmetic.
         // pixels.len() is bounded by what the decoder/caller passed in, but on
         // 32-bit targets a 4096x4096 frame (16 M pixels × 4) overflows i32 and
         // — combined with a tampered FrameInput — could overflow usize.
-        let frame_bytes = input.pixels.len().checked_mul(4).ok_or_else(|| {
+        let frame_bytes = rgba(&input.pixels).len().checked_mul(4).ok_or_else(|| {
             at!(GifError::AllocationFailed {
                 requested: u64::MAX
             })
@@ -718,7 +779,7 @@ impl<'a> Encoder<'a> {
         let frame_refs: Vec<&[Rgba]> = self
             .buffered_frames
             .iter()
-            .map(|f| f.pixels.as_slice())
+            .map(|f| rgba(&f.pixels))
             .collect();
 
         // Grayscale fast path: when every buffered frame is grayscale, build an
@@ -780,12 +841,14 @@ impl<'a> Encoder<'a> {
     }
 
     /// Retain one canvas so disposal can account for the next display.
-    fn queue_frame(&mut self, input: FrameInput, tracked: bool, stop: &dyn Stop) -> Result<()> {
+    fn queue_frame(&mut self, input: PackedFrame, tracked: bool, stop: &dyn Stop) -> Result<()> {
         if !tracked {
-            self.stats.try_alloc(input.pixels.len() * 4, &self.limits)?;
+            self.stats
+                .try_alloc(rgba(&input.pixels).len() * 4, &self.limits)?;
         }
         if let Some(previous) = self.pending_frame.take() {
-            let clear = super::needs_canvas_clear(&previous.pixels, &input.pixels, stop)?;
+            let clear =
+                super::needs_canvas_clear(rgba(&previous.pixels), rgba(&input.pixels), stop)?;
             self.write_pending_frame(previous, clear, stop)?;
         }
         self.pending_frame = Some(input);
@@ -794,13 +857,13 @@ impl<'a> Encoder<'a> {
 
     fn clear_previous(&mut self) {
         if let Some(previous) = self.previous_frame.take() {
-            self.stats.track_dealloc(previous.len() * 4);
+            self.stats.track_dealloc(rgba(&previous).len() * 4);
         }
     }
 
     fn write_pending_frame(
         &mut self,
-        input: FrameInput,
+        input: PackedFrame,
         clear_after: bool,
         stop: &dyn Stop,
     ) -> Result<()> {
@@ -845,14 +908,14 @@ impl<'a> Encoder<'a> {
         stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
         self.encoder_mut()?
             .write_frame(&frame)
-            .map_err(|e| at!(GifError::from(e)))?;
+            .map_err(|e| at!(GifError::from_gif_encode(e)))?;
         stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
         self.clear_previous();
         if self.config.use_transparency && !clear_after {
             // The pending canvas's existing memory charge follows its owner.
             self.previous_frame = Some(input.pixels);
         } else {
-            self.stats.track_dealloc(input.pixels.len() * 4);
+            self.stats.track_dealloc(rgba(&input.pixels).len() * 4);
         }
         self.frame_index += 1;
         Ok(())
@@ -868,7 +931,7 @@ impl<'a> Encoder<'a> {
     ))]
     fn prepare_frame(
         &mut self,
-        input: &FrameInput,
+        input: &PackedFrame,
         stop: &dyn Stop,
     ) -> Result<gif::Frame<'static>> {
         self.prepare_frame_quantized(input, stop)
@@ -886,7 +949,7 @@ impl<'a> Encoder<'a> {
     )))]
     fn prepare_frame(
         &mut self,
-        input: &FrameInput,
+        input: &PackedFrame,
         stop: &dyn Stop,
     ) -> Result<gif::Frame<'static>> {
         stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
@@ -904,7 +967,7 @@ impl<'a> Encoder<'a> {
         feature = "quantizr",
         feature = "color_quant"
     )))]
-    fn prepare_frame_passthrough(&mut self, input: &FrameInput) -> Result<gif::Frame<'static>> {
+    fn prepare_frame_passthrough(&mut self, input: &PackedFrame) -> Result<gif::Frame<'static>> {
         // Without a quantizer, frames MUST have a palette
         let palette = input.palette.as_ref().ok_or_else(|| {
             at!(GifError::QuantizationFailed {
@@ -922,8 +985,8 @@ impl<'a> Encoder<'a> {
             if self.config.use_transparency && palette.find_transparent_index().is_some() {
                 if let Some(ref prev) = self.previous_frame {
                     if let Some(diff) = compute_frame_diff_pooled(
-                        &input.pixels,
-                        prev,
+                        rgba(&input.pixels),
+                        rgba(prev),
                         input.width,
                         input.height,
                         self.config.lossy_tolerance,
@@ -933,7 +996,9 @@ impl<'a> Encoder<'a> {
                     } else {
                         // No optimization - reuse frame_pixels buffer
                         self.scratch.frame_pixels.clear();
-                        self.scratch.frame_pixels.extend_from_slice(&input.pixels);
+                        self.scratch
+                            .frame_pixels
+                            .extend_from_slice(rgba(&input.pixels));
                         (
                             core::mem::take(&mut self.scratch.frame_pixels),
                             0,
@@ -945,7 +1010,9 @@ impl<'a> Encoder<'a> {
                 } else {
                     // First frame - no diff possible
                     self.scratch.frame_pixels.clear();
-                    self.scratch.frame_pixels.extend_from_slice(&input.pixels);
+                    self.scratch
+                        .frame_pixels
+                        .extend_from_slice(rgba(&input.pixels));
                     (
                         core::mem::take(&mut self.scratch.frame_pixels),
                         0,
@@ -957,7 +1024,9 @@ impl<'a> Encoder<'a> {
             } else {
                 // Transparency disabled
                 self.scratch.frame_pixels.clear();
-                self.scratch.frame_pixels.extend_from_slice(&input.pixels);
+                self.scratch
+                    .frame_pixels
+                    .extend_from_slice(rgba(&input.pixels));
                 (
                     core::mem::take(&mut self.scratch.frame_pixels),
                     0,
@@ -1000,7 +1069,7 @@ impl<'a> Encoder<'a> {
     ))]
     fn prepare_frame_quantized(
         &mut self,
-        input: &FrameInput,
+        input: &PackedFrame,
         stop: &dyn Stop,
     ) -> Result<gif::Frame<'static>> {
         use crate::quantize::QuantizeConfig;
@@ -1027,8 +1096,8 @@ impl<'a> Encoder<'a> {
         let (frame_pixels, frame_left, frame_top, frame_width, frame_height) = if allow_diff {
             if let Some(ref prev) = self.previous_frame {
                 if let Some(diff) = compute_frame_diff_pooled(
-                    &input.pixels,
-                    prev,
+                    rgba(&input.pixels),
+                    rgba(prev),
                     input.width,
                     input.height,
                     self.config.lossy_tolerance,
@@ -1039,7 +1108,9 @@ impl<'a> Encoder<'a> {
                 } else {
                     // No optimization possible, use full frame with pooled buffer
                     self.scratch.frame_pixels.clear();
-                    self.scratch.frame_pixels.extend_from_slice(&input.pixels);
+                    self.scratch
+                        .frame_pixels
+                        .extend_from_slice(rgba(&input.pixels));
                     (
                         core::mem::take(&mut self.scratch.frame_pixels),
                         0,
@@ -1051,7 +1122,9 @@ impl<'a> Encoder<'a> {
             } else {
                 // First frame, no diff possible - use pooled buffer
                 self.scratch.frame_pixels.clear();
-                self.scratch.frame_pixels.extend_from_slice(&input.pixels);
+                self.scratch
+                    .frame_pixels
+                    .extend_from_slice(rgba(&input.pixels));
                 (
                     core::mem::take(&mut self.scratch.frame_pixels),
                     0,
@@ -1063,7 +1136,9 @@ impl<'a> Encoder<'a> {
         } else {
             // Transparency optimization disabled - use pooled buffer
             self.scratch.frame_pixels.clear();
-            self.scratch.frame_pixels.extend_from_slice(&input.pixels);
+            self.scratch
+                .frame_pixels
+                .extend_from_slice(rgba(&input.pixels));
             (
                 core::mem::take(&mut self.scratch.frame_pixels),
                 0,
@@ -1129,7 +1204,7 @@ impl<'a> Encoder<'a> {
                     });
                     representable.then(|| gray.remap(&frame_pixels))
                 } else {
-                    let background = self.previous_frame.as_deref();
+                    let background = self.previous_frame.as_ref().map(rgba);
                     Some(self.quantizer.quantize_frame_with_palette_with_stop(
                         &frame_pixels,
                         frame_width,
@@ -1152,7 +1227,7 @@ impl<'a> Encoder<'a> {
                 };
 
                 if needs_per_frame {
-                    let background = self.previous_frame.as_deref();
+                    let background = self.previous_frame.as_ref().map(rgba);
                     let per_frame = self.quantizer.quantize_frame_with_stop(
                         &frame_pixels,
                         frame_width,
@@ -1189,7 +1264,7 @@ impl<'a> Encoder<'a> {
                 let quantized = if let Some(gray) = gray {
                     gray
                 } else {
-                    let background = self.previous_frame.as_deref();
+                    let background = self.previous_frame.as_ref().map(rgba);
                     self.quantizer.quantize_frame_with_stop(
                         &frame_pixels,
                         frame_width,
@@ -1217,9 +1292,9 @@ impl<'a> Encoder<'a> {
         let (palette_bytes, pixels, transparent_index, use_local_palette, geom) =
             if had_transparent && transparent_index.is_none() {
                 self.scratch.frame_pixels = frame_pixels;
-                let background = self.previous_frame.as_deref();
+                let background = self.previous_frame.as_ref().map(rgba);
                 let per_frame = self.quantizer.quantize_frame_with_stop(
-                    &input.pixels,
+                    rgba(&input.pixels),
                     input.width,
                     input.height,
                     background,
@@ -1229,7 +1304,9 @@ impl<'a> Encoder<'a> {
                 // The redo may still lack a transparent index if the SOURCE
                 // itself had transparency the backend cannot express; that is
                 // a hard error rather than silent corruption.
-                if input.pixels.iter().any(|p| p.a < 128) && per_frame.transparent_index.is_none() {
+                if rgba(&input.pixels).iter().any(|p| p.a < 128)
+                    && per_frame.transparent_index.is_none()
+                {
                     return Err(at!(GifError::QuantizationFailed {
                         message: "quantizer produced no transparent index for transparent input"
                     }));
@@ -1387,7 +1464,9 @@ impl<'a> Encoder<'a> {
         // palette creation), both the pending buffer AND self.encoder are
         // empty — the old `.expect()` panicked here (sweep issue #14).
         let mut output = if let Some(encoder) = self.encoder {
-            encoder.into_inner().map_err(|e| at!(GifError::from(e)))?
+            encoder
+                .into_inner()
+                .map_err(|e| at!(GifError::from_gif_encode(e)))?
         } else if !self.buffer.is_empty() || self.handed_out > 0 {
             self.buffer
         } else {

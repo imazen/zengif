@@ -1,10 +1,31 @@
+# Upstream source
+
+The Rust source in this directory is adapted from
+[image-rs/image-gif at a5f89ddc](https://github.com/image-rs/image-gif/tree/a5f89ddc2b29424334244c97456b4a26e208aa7d).
+The upstream MIT and Apache-2.0 licenses are included in this directory as
+`LICENSE-MIT` and `LICENSE-APACHE`.
+
+## Updating the import
+
+The import commit copies upstream `src/` to `src/gif/` and maps upstream
+`src/lib.rs` to `src/gif/mod.rs` and `README.md` to `src/gif/UPSTREAM.md`.
+It also copies both upstream license files. The adaptation is a separate commit.
+
+For an update, map the new upstream revision the same way and diff it against
+the pristine import for the currently recorded revision. Apply that delta
+to the adapted module with a three-way merge. Resolve conflicts in the local
+changes, update the revision above, and rerun the GIF regressions, API snapshot
+check, and `no_std + alloc` check.
+
+## Original upstream README
+
 # GIF en- and decoding library [![Build Status](https://github.com/image-rs/image-gif/workflows/Rust%20CI/badge.svg)](https://github.com/image-rs/image-gif/actions)
 
 GIF en- and decoder written in Rust ([API Documentation](https://docs.rs/gif/)).
 
 # GIF encoding and decoding library
 
-This library provides all functions necessary to de- and encode GIF files. 
+This library provides all functions necessary to de- and encode GIF files.
 
 ## High level interface
 

@@ -196,7 +196,7 @@ struct Walker<'a> {
     found: Facts,
     pending_gce: Option<usize>,
     /// Well-formed NETSCAPE2.0 extensions: (offset, before the first image).
-    netscapes: Vec<(usize, bool)>,
+    netscapes: Vec<(usize, bool, u8)>,
     /// First frame the decoder rejects; later frames are never reached.
     fatal: Option<usize>,
     /// Offset of the Graphic Control that caused `fatal`, when it did.
@@ -311,8 +311,8 @@ pub(crate) fn walk(
     };
     // Which loop count reaches the caller, and only if `Decoder::new`
     // succeeds (otherwise `probe()`, `decode()` and the animation decoder all
-    // fail). Both `probe()` and the `gif` crate read only the last
-    // NETSCAPE2.0 before the first non-extension block:
+    // fail). Both readers choose the last loop extension of the highest
+    // priority before the first non-extension block:
     // - the animation decoder reports it once a frame decodes;
     // - `probe()` reports what `detect.rs` kept, only for an animation.
     if !facts.header_fatal {
@@ -320,9 +320,9 @@ pub(crate) fn walk(
             facts.netscape_used.extend(
                 netscapes
                     .iter()
-                    .filter(|(_, early)| *early)
-                    .map(|(at, _)| *at)
-                    .next_back(),
+                    .filter(|(_, early, _)| *early)
+                    .max_by_key(|(_, _, priority)| *priority)
+                    .map(|(at, _, _)| *at),
             );
         }
         if let Ok((p, Some(at))) = crate::detect::probe_located(data, limits, stop)
@@ -594,8 +594,7 @@ fn colour_table(
 enum Lzw {
     /// The decoder stops after this offset (end code or last pixel).
     Ended(usize),
-    /// The sub-blocks end before the pixel count: the decoder errors
-    /// ("image truncated"), whether or not an end code came first.
+    /// The sub-blocks end before the pixel count, even if an end code was read.
     Short,
     /// An invalid code: the decoder errors.
     Bad,
@@ -665,6 +664,11 @@ fn lzw_extent(data: &[u8], start: usize, min_code: u8, total: u64) -> Lzw {
                             return Lzw::Bad;
                         }
                         pixels += 1;
+                        // Size 1 leaves no room for the first dictionary code
+                        // until the width grows after the first literal.
+                        if min_code == 1 {
+                            size += 1;
+                        }
                     }
                     Some(pv) => {
                         if code > next || (code == next && next >= 4096) {
@@ -679,10 +683,7 @@ fn lzw_extent(data: &[u8], start: usize, min_code: u8, total: u64) -> Lzw {
                         if next < 4096 {
                             lens[usize::from(next)] = new_len;
                             next += 1;
-                            // weezl bumps once the entry just derived reaches `max_code`
-                            // (`(1 << size) - 1`); at minimum code size 1 that is one
-                            // entry earlier than `next == 1 << size`.
-                            if u32::from(next) >= 1 << size && size < 12 {
+                            if u32::from(next) == 1 << size && size < 12 {
                                 size += 1;
                             }
                         }
@@ -870,11 +871,8 @@ fn image(
         return Ok(None);
     };
     let sb = sub_blocks(data, at + 1);
-    // Known limitation: interlaced frames are decoded row by row, which drives
-    // weezl through a call pattern this walk does not model; on rare streams the
-    // decoder then reports "image truncated" where the walk sees a complete frame.
     let interlaced_note = if flags & 0x40 != 0 {
-        "; interlaced: the gif crate's row-by-row reads can fail a stream this walk accepts"
+        "; interlaced: the decoder reads image data row by row"
     } else {
         ""
     };
@@ -1246,8 +1244,7 @@ fn extension(w: &mut Walker<'_>, pos: usize) -> Result<usize, WalkError> {
             Some("Comment".into()),
             Disposition::Skipped,
             alloc::format!(
-                "{} bytes in {} sub-blocks, starts {:?}; zengif never surfaces comments \
-                 (Metadata::comments stays empty){trunc}",
+                "{} bytes in {} sub-blocks, starts {:?}; native GIF metadata retains comments; zencodec has no comment carrier{trunc}",
                 sb.payload,
                 sb.count,
                 printable(&sb.preview, PREVIEW_MAX)
@@ -1294,29 +1291,18 @@ fn application(w: &mut Walker<'_>, pos: usize, sb: SubBlocks) -> Result<usize, W
         .as_ref()
         .and_then(|first| second_sub_block(data, first));
 
-    if ident == Some(b"NETSCAPE2.0")
+    let loop_priority = ident.map_or(0, crate::gif::loop_extension_priority);
+    if loop_priority != 0
         && sb.terminated
         && let (Some(n), Some(sec)) = (loop_count(data, &second), second.clone())
     {
-        return netscape(w, pos, &sb, n, sec, label);
+        return netscape(w, pos, &sb, n, sec, label, loop_priority);
     }
 
     let (disposition, detail): (Disposition, String) = match ident {
-        Some(b"NETSCAPE2.0") => (
+        Some(_) if loop_priority != 0 => (
             Disposition::Dropped,
-            "NETSCAPE2.0 without a loop-count sub-block".into(),
-        ),
-        // Neither the gif crate nor detect.rs reads it, exactly like any other
-        // unrecognised application extension; browsers do read a loop count.
-        Some(b"ANIMEXTS1.0") => (
-            Disposition::Unknown,
-            alloc::format!(
-                "{}; browsers read it as a loop count, the gif crate and detect.rs ignore it",
-                match loop_count(data, &second) {
-                    Some(n) => alloc::format!("loop count {n}"),
-                    None => "no loop-count sub-block".into(),
-                }
-            ),
+            "animation loop extension without a loop-count sub-block".into(),
         ),
         Some(b"ICCRGBG1012") => (
             Disposition::Skipped,
@@ -1348,9 +1334,8 @@ fn application(w: &mut Walker<'_>, pos: usize, sb: SubBlocks) -> Result<usize, W
     Ok(end)
 }
 
-/// NETSCAPE2.0 with a loop count. Both `probe()` and the `gif` crate
-/// (animation decoder, native API) read only the last one before the first
-/// non-extension block. Any other one, and any extra sub-block, reaches nothing.
+/// A recognized loop extension. Only the last extension of the highest
+/// priority before the first non-extension block contributes metadata.
 fn netscape(
     w: &mut Walker<'_>,
     pos: usize,
@@ -1358,11 +1343,12 @@ fn netscape(
     n: u16,
     second: Range<usize>,
     label: Option<String>,
+    priority: u8,
 ) -> Result<usize, WalkError> {
     let end = sb.end;
     let tag = PartTag::Code(u32::from(LABEL_APPLICATION));
     let label = label.unwrap_or_default();
-    w.netscapes.push((pos, !w.header_over));
+    w.netscapes.push((pos, !w.header_over, priority));
     if !w.facts.netscape_used.contains(&pos) {
         w.block(
             pos..end,
@@ -1370,7 +1356,7 @@ fn netscape(
             Disposition::Dropped,
             Some(label),
             Some(alloc::format!(
-                "loop count {n}; nothing reports it (overwritten by a later NETSCAPE2.0, after the \
+                "loop count {n}; nothing reports it (superseded by another loop extension, after the \
                  first non-extension block, the decoder fails before it applies, no frame decodes, \
                  or probe() sees a single frame)"
             )),

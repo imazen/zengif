@@ -46,6 +46,7 @@ use enough::Stop;
 use whereat::at;
 
 use crate::error::{GifError, Result};
+use crate::gif;
 use crate::limits::Limits;
 use crate::types::FrameInput;
 #[cfg(any(
@@ -327,7 +328,7 @@ pub fn encode_gif_with_quantizer<Q: crate::quantize::QuantizerTrait>(
 
     // Create encoder with global palette
     let mut gif_encoder = gif::Encoder::new(output, width, height, &palette_bytes)
-        .map_err(|e| at!(GifError::from(e)))?;
+        .map_err(|e| at!(GifError::from_gif_encode(e)))?;
 
     // Write repeat extension
     let repeat = match config.repeat {
@@ -338,7 +339,7 @@ pub fn encode_gif_with_quantizer<Q: crate::quantize::QuantizerTrait>(
     if let Some(r) = repeat {
         gif_encoder
             .write_extension(gif::ExtensionData::Repetitions(r))
-            .map_err(|e| at!(GifError::from(e)))?;
+            .map_err(|e| at!(GifError::from_gif_encode(e)))?;
     }
 
     // Encode each frame using the shared palette with set_background()
@@ -394,7 +395,7 @@ pub fn encode_gif_with_quantizer<Q: crate::quantize::QuantizerTrait>(
 
         gif_encoder
             .write_frame(&gif_frame)
-            .map_err(|e| at!(GifError::from(e)))?;
+            .map_err(|e| at!(GifError::from_gif_encode(e)))?;
 
         // Save for next frame's background
         if config.use_transparency && !clear_after {
@@ -404,7 +405,9 @@ pub fn encode_gif_with_quantizer<Q: crate::quantize::QuantizerTrait>(
         }
     }
 
-    gif_encoder.into_inner().map_err(|e| at!(GifError::from(e)))
+    gif_encoder
+        .into_inner()
+        .map_err(|e| at!(GifError::from_gif_encode(e)))
 }
 
 #[cfg(test)]
