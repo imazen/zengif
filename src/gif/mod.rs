@@ -3,22 +3,18 @@
 #![allow(clippy::manual_range_contains, clippy::new_without_default)]
 
 mod common;
-#[cfg(feature = "std")]
 mod encoder;
 mod reader;
-#[cfg(feature = "std")]
-mod traits;
 
-pub use crate::gif::common::{AnyExtension, DisposalMethod, Extension, Frame};
+pub use crate::gif::common::{AnyExtension, DisposalMethod, Extension, Frame, Repeat};
 
+pub(crate) use crate::gif::common::Block;
 pub use crate::gif::reader::DecodeOptions;
-#[cfg(feature = "std")]
-pub use crate::gif::reader::Decoder;
 pub use crate::gif::reader::DecodingError;
 pub use crate::gif::reader::MemoryLimit;
+pub(crate) use crate::gif::reader::{Decoded, InterlaceIterator, OutputBuffer, Parser};
 
-#[cfg(feature = "std")]
-pub use crate::gif::encoder::{Encoder, EncodingError, ExtensionData, Repeat};
+pub use crate::gif::encoder::{Encoder, EncodingError, ExtensionData};
 
 // NETSCAPE takes precedence when a file contains both loop extensions.
 pub(crate) fn loop_extension_priority(identifier: &[u8]) -> u8 {

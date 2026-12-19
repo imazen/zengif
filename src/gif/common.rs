@@ -177,7 +177,6 @@ impl Default for Frame<'_> {
 impl Frame<'static> {
     /// Leaves empty buffer and empty palette behind
     #[inline]
-    #[cfg(feature = "std")]
     pub(crate) fn take(&mut self) -> Self {
         Frame {
             delay: self.delay,
@@ -192,5 +191,20 @@ impl Frame<'static> {
             palette: core::mem::take(&mut self.palette),
             buffer: core::mem::replace(&mut self.buffer, Cow::Borrowed(&[])),
         }
+    }
+}
+
+/// Number of repetitions
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    /// Finite number of repetitions
+    Finite(u16),
+    /// Infinite number of repetitions
+    Infinite,
+}
+
+impl Default for Repeat {
+    fn default() -> Self {
+        Self::Finite(0)
     }
 }

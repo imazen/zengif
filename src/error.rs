@@ -3,8 +3,9 @@
 #[cfg(not(feature = "std"))]
 use alloc::string::String;
 
-#[cfg(feature = "std")]
 use crate::gif;
+#[cfg(not(feature = "std"))]
+use alloc::string::ToString;
 
 use whereat::At;
 
@@ -323,7 +324,6 @@ pub enum GifError {
     ///
     /// This is an output-side failure (the sink could not accept the decoded
     /// rows), not malformed input — distinct from [`GifError::GifCrate`].
-    #[cfg(feature = "std")]
     #[error("decode sink write failed: {message}")]
     SinkWrite {
         /// Description of the sink error.
@@ -331,7 +331,6 @@ pub enum GifError {
     },
 
     /// Unsupported codec operation.
-    #[cfg(feature = "std")]
     #[error("unsupported operation: {0}")]
     UnsupportedOperation(#[source] zencodec::UnsupportedOperation),
 }
@@ -358,9 +357,6 @@ impl From<std::io::Error> for GifError {
     }
 }
 
-// Conversion from gif crate errors (only available with std feature,
-// since gif crate's error types require std)
-#[cfg(feature = "std")]
 impl GifError {
     pub(crate) fn from_gif_decode(err: gif::DecodingError) -> Self {
         use gif::DecodingError;
@@ -368,6 +364,7 @@ impl GifError {
             DecodingError::Format(msg) => GifError::GifCrate {
                 message: msg.to_string(),
             },
+            #[cfg(feature = "std")]
             DecodingError::Io(io_err) => match Self::from(io_err) {
                 GifError::Io { kind, .. } => GifError::Io {
                     kind,
@@ -413,7 +410,6 @@ impl GifError {
     }
 }
 
-#[cfg(feature = "std")]
 impl GifError {
     pub(crate) fn from_gif_encode(err: gif::EncodingError) -> Self {
         use gif::EncodingError;
@@ -421,10 +417,7 @@ impl GifError {
             EncodingError::Format(msg) => GifError::GifCrate {
                 message: msg.to_string(),
             },
-            EncodingError::Io(io_err) => GifError::Io {
-                kind: io_err.kind(),
-                context: Some("during GIF encoding"),
-            },
+            EncodingError::OutOfMemory => GifError::AllocationFailed { requested: 0 },
             // Handle future variants of non-exhaustive enum
             #[allow(unreachable_patterns)]
             _ => GifError::GifCrate {
@@ -441,7 +434,6 @@ impl From<enough::StopReason> for GifError {
     }
 }
 
-#[cfg(feature = "std")]
 impl From<zencodec::UnsupportedOperation> for GifError {
     fn from(op: zencodec::UnsupportedOperation) -> Self {
         GifError::UnsupportedOperation(op)
@@ -452,7 +444,6 @@ impl From<zencodec::UnsupportedOperation> for GifError {
 // origin-first taxonomy by PR #116). Maps every `GifError` variant to exactly
 // one coarse `ErrorCategory` so consumers can route on the category (HTTP
 // status, retry policy, logging) without naming this enum.
-#[cfg(feature = "std")]
 impl zencodec::errors::CategorizedError for GifError {
     fn codec_name(&self) -> Option<&'static str> {
         Some("zengif")
@@ -551,10 +542,13 @@ impl zencodec::errors::CategorizedError for GifError {
             // malformed-request (4xx) condition. Other io kinds carry their
             // real `std::io::ErrorKind` through `CodecIoKind` instead of
             // collapsing to opaque.
+            #[cfg(feature = "std")]
             GifError::Io { kind, .. } => match kind {
                 std::io::ErrorKind::UnexpectedEof => C::Image(Img::UnexpectedEof),
                 _ => C::Io((*kind).into()),
             },
+            #[cfg(not(feature = "std"))]
+            GifError::Io { .. } => C::Io(zencodec::errors::CodecIoKind::opaque()),
             GifError::SinkWrite { .. } => C::Io(zencodec::errors::CodecIoKind::opaque()),
 
             // === Cancellation ===
@@ -598,7 +592,6 @@ impl zencodec::errors::CategorizedError for GifError {
 /// the outside and reading the category *and* `codec_name()` from the `GifError`
 /// value — which becomes the envelope's retained detail. With this in place, `?`
 /// on any `Result<_, GifError>` auto-wraps into the envelope.
-#[cfg(feature = "std")]
 impl From<GifError> for At<zencodec::CodecError> {
     #[track_caller]
     fn from(e: GifError) -> Self {

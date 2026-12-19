@@ -8,7 +8,6 @@
 //! type-erased [`Encoder`](zencodec::encode::Encoder) and [`AnimationFrameEncoder`](zencodec::encode::AnimationFrameEncoder)
 //! traits.
 //!
-//! Available with the `std` feature.
 
 extern crate alloc;
 #[cfg(test)]
@@ -39,8 +38,11 @@ use whereat::At;
 #[allow(unused_imports)]
 use whereat::at;
 
-use crate::{Decoder, GifError, Limits};
+use crate::{GifError, Limits, decode::SliceDecoder};
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, string::ToString};
 
+mod incremental;
 mod operating_point;
 pub use operating_point::GifCustomParams;
 
@@ -1135,7 +1137,7 @@ impl GifAnimationFrameEncoder {
                 .encoder_settings(image.as_ref())
                 .map_err(|_| GifError::from(zencodec::UnsupportedOperation::Effort))?;
             let config = Cow::Owned(settings.into_owned());
-            let limits = std::borrow::Cow::Owned(self.gif_limits.clone());
+            let limits = Cow::Owned(self.gif_limits.clone());
 
             // The job and call pulses enter through add_frame_with_stop and
             // finish_with_stop; no borrowed token is retained by this owner.
@@ -1564,7 +1566,6 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         self.check_file_size(data)?;
 
         let gif_limits = self.build_limits();
-        let cursor = std::io::Cursor::new(data);
         let stop: &dyn enough::Stop = &self.pulse;
         // Run the bounded probe BEFORE constructing the Decoder, since
         // Decoder::new takes ownership of `gif_limits`. The probe gets the
@@ -1572,7 +1573,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         // walk past max_frame_count or be made uncancellable.
         let probe = optional_probe(data, &gif_limits, stop)?;
 
-        let decoder = Decoder::new(cursor, gif_limits, stop).map_err(CodecError::of)?;
+        let decoder = SliceDecoder::new(data, gif_limits, stop).map_err(CodecError::of)?;
 
         let (width, height) = (decoder.width().into(), decoder.height().into());
 
@@ -1603,19 +1604,22 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         self.check_file_size(data)?;
 
         let gif_limits = self.build_limits();
-        let cursor = std::io::Cursor::new(data);
         let stop: &dyn enough::Stop = &self.pulse;
         // Bounded probe before Decoder takes ownership of the limits.
         let probe = optional_probe(data, &gif_limits, stop)?;
 
-        let mut decoder = Decoder::new(cursor, gif_limits, stop).map_err(CodecError::of)?;
+        let mut decoder = SliceDecoder::new(data, gif_limits, stop).map_err(CodecError::of)?;
 
         let (width, height) = (decoder.width().into(), decoder.height().into());
 
         let has_alpha = probe.as_ref().is_none_or(|p| p.has_transparency);
 
         let mut frame_count = 0u32;
-        while decoder.next_frame().map_err(CodecError::of)?.is_some() {
+        while decoder
+            .advance_composited_frame()
+            .map_err(CodecError::of)?
+            .is_some()
+        {
             frame_count += 1;
         }
 
@@ -1688,13 +1692,12 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
     fn output_info(&self, data: &[u8]) -> Result<OutputInfo, At<CodecError>> {
         self.check_file_size(data)?;
         let gif_limits = self.build_limits();
-        let cursor = std::io::Cursor::new(data);
         // Bounded probe before Decoder takes ownership of `gif_limits`.
         let has_alpha = crate::detect::probe_with_limits(data, &gif_limits, &enough::Unstoppable)
             .ok()
             .is_none_or(|p| p.has_transparency);
         let decoder =
-            Decoder::new(cursor, gif_limits, &enough::Unstoppable).map_err(CodecError::of)?;
+            SliceDecoder::new(data, gif_limits, &enough::Unstoppable).map_err(CodecError::of)?;
         let (width, height) = (decoder.width().into(), decoder.height().into());
 
         Ok(OutputInfo::full_decode(width, height, PixelFormat::RGBA8_SRGB).with_alpha(has_alpha))
@@ -1755,9 +1758,8 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         owned_stop.check().map_err(GifError::Cancelled)?;
         let has_alpha = probe.as_ref().is_none_or(|p| p.has_transparency);
         let has_interlacing = probe.as_ref().is_some_and(|p| p.has_interlacing);
-        let cursor = std::io::Cursor::new(data.into_owned());
-        let decoder =
-            Decoder::with_owned_stop(cursor, limits, owned_stop).map_err(CodecError::of)?;
+        let decoder = SliceDecoder::with_owned_stop(data.into_owned(), limits, owned_stop)
+            .map_err(CodecError::of)?;
         let (width, height) = (decoder.width().into(), decoder.height().into());
         let shared_info = Arc::new(
             ImageInfo::new(width, height, ImageFormat::Gif)
@@ -1793,10 +1795,6 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         })
     }
 
-    /// Incremental (sans-I/O) decode. GIF's LZW stream, compositing and
-    /// limit bookkeeping run through the `Read`-based decoder, so this
-    /// reports the header as soon as it probes and decodes the first frame
-    /// through `push_decoder` once the whole file is offered.
     fn dyn_incremental_decoder(
         self,
         preferred: &[PixelFormat],
@@ -1804,8 +1802,11 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         alloc::boxed::Box<zencodec::decode::DynIncrementalDecoder>,
         zencodec::decode::BoxedError,
     > {
+        let limits = self.build_limits();
         Ok(zencodec::decode::erase_incremental(
-            zencodec::helpers::WholeFileIncremental::new(self, preferred),
+            zencodec::decode::FusedIncrementalDecoder::new(incremental::IncrementalGif::new(
+                limits, self.pulse, preferred,
+            )),
         ))
     }
 }
@@ -1939,8 +1940,7 @@ impl zencodec::decode::Decode for GifDecoder<'_> {
         // before any limit check applies, since the surrounding Decoder's
         // limits don't gate the probe walk.
         let source_probe = optional_probe(&self.data, &limits, stop)?;
-        let cursor = std::io::Cursor::new(self.data);
-        let mut decoder = Decoder::new(cursor, limits, stop).map_err(CodecError::of)?;
+        let mut decoder = SliceDecoder::new(self.data, limits, stop).map_err(CodecError::of)?;
 
         let (width, height) = (decoder.width().into(), decoder.height().into());
 
@@ -1991,7 +1991,7 @@ fn gif_total_plays(repeat: Option<u16>) -> u32 {
 
 /// Animation GIF decoder — yields frames one at a time.
 pub struct GifAnimationFrameDecoder {
-    decoder: Decoder<'static, std::io::Cursor<Vec<u8>>>,
+    decoder: SliceDecoder<'static, Vec<u8>>,
     failed: bool,
     shared_info: Arc<ImageInfo>,
     loop_count: Option<u32>,

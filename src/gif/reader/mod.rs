@@ -2,19 +2,14 @@ use alloc::vec::Vec;
 use core::convert::TryInto;
 use core::num::NonZeroU64;
 
-#[cfg(any(feature = "std", test))]
 mod converter;
 mod decoder;
-#[cfg(feature = "std")]
-mod io;
-#[cfg(feature = "std")]
-pub use self::io::Decoder;
-#[cfg(feature = "std")]
-use std::io::Read;
+mod parser;
 
+pub(crate) use self::converter::InterlaceIterator;
 pub use self::decoder::{Decoded, DecodingError, OutputBuffer, StreamingDecoder};
+pub(crate) use self::parser::Parser;
 
-#[cfg(feature = "std")]
 use self::decoder::PLTE_CHANNELS;
 
 #[derive(Clone, Debug)]
@@ -76,7 +71,6 @@ pub struct DecodeOptions {
     check_frame_consistency: bool,
     check_for_end_code: bool,
     allow_unknown_blocks: bool,
-    #[cfg(feature = "std")]
     comment_limit: Option<u64>,
 }
 
@@ -96,7 +90,6 @@ impl DecodeOptions {
             check_frame_consistency: false,
             check_for_end_code: false,
             allow_unknown_blocks: false,
-            #[cfg(feature = "std")]
             comment_limit: None,
         }
     }
@@ -154,16 +147,7 @@ impl DecodeOptions {
         self.allow_unknown_blocks = check;
     }
 
-    #[cfg(feature = "std")]
     pub(crate) fn set_comment_limit(&mut self, limit: Option<u64>) {
         self.comment_limit = limit;
-    }
-
-    /// Reads the logical screen descriptor including the global color palette
-    ///
-    /// Returns a [`Decoder`]. All decoder configuration has to be done beforehand.
-    #[cfg(feature = "std")]
-    pub fn read_info<R: Read>(self, r: R) -> Result<Decoder<R>, DecodingError> {
-        Decoder::with_no_init(r, StreamingDecoder::with_options(&self), self).init()
     }
 }

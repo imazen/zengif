@@ -1,5 +1,7 @@
 //! Streaming GIF encoder.
 
+use alloc::vec::Vec;
+
 #[cfg(any(
     feature = "zenquant",
     feature = "quantette",
@@ -24,8 +26,8 @@ use crate::{
     GifError, Limits, Result, Stats,
     types::{FrameInput, Metadata, Repeat, Rgba},
 };
+use alloc::borrow::Cow;
 use enough::Stop;
-use std::borrow::Cow;
 use whereat::at;
 
 fn rgba(buf: &zenpixels::PixelBuf) -> &[Rgba] {
@@ -968,12 +970,19 @@ impl<'a> Encoder<'a> {
         feature = "color_quant"
     )))]
     fn prepare_frame_passthrough(&mut self, input: &PackedFrame) -> Result<gif::Frame<'static>> {
-        // Without a quantizer, frames MUST have a palette
-        let palette = input.palette.as_ref().ok_or_else(|| {
-            at!(GifError::QuantizationFailed {
-                message: "no quantizer feature enabled and frame has no palette"
-            })
-        })?;
+        let global;
+        let palette = match (&input.palette, &self.config.global_palette) {
+            (Some(palette), _) => palette,
+            (None, Some(colors)) if !colors.is_empty() => {
+                global = crate::Palette::from_rgba(colors.clone());
+                &global
+            }
+            _ => {
+                return Err(at!(GifError::QuantizationFailed {
+                    message: "no quantizer feature enabled and frame has no palette"
+                }));
+            }
+        };
 
         // Check if we can optimize using frame differencing. Diff markers are
         // encoded as the palette's transparent entry — a caller palette with
@@ -1041,8 +1050,6 @@ impl<'a> Encoder<'a> {
         // Return the frame_pixels buffer to scratch for reuse
         self.scratch.frame_pixels = frame_pixels;
 
-        let palette_bytes = palette.to_rgb_bytes();
-
         let frame = gif::Frame {
             left: frame_left,
             top: frame_top,
@@ -1051,7 +1058,7 @@ impl<'a> Encoder<'a> {
             delay: input.delay,
             dispose: gif::DisposalMethod::Keep,
             transparent: transparent_index,
-            palette: Some(palette_bytes),
+            palette: input.palette.as_ref().map(crate::Palette::to_rgb_bytes),
             buffer: Cow::Owned(pixels),
             ..Default::default()
         };
@@ -1356,9 +1363,8 @@ impl<'a> Encoder<'a> {
 
     /// Encoded bytes written so far and not yet handed out.
     ///
-    /// GIF writes each frame as it is added (with a shared palette, once the
-    /// palette is built), so a caller can send the file while it is being
-    /// made: take bytes with [`consume_output`](Self::consume_output) or
+    /// The encoder can retain a frame for disposal lookahead, or several while
+    /// building a shared palette. Drain available bytes with [`consume_output`](Self::consume_output) or
     /// [`take_output`](Self::take_output), and [`finish`](Self::finish)
     /// returns only the rest.
     pub fn pending_output(&self) -> &[u8] {

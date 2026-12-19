@@ -1,9 +1,13 @@
 //! Fingerprint the native settings for a fixed input and encode job.
 
+#[cfg(feature = "std")]
 use core::hash::{Hash, Hasher};
+#[cfg(feature = "std")]
 use std::collections::hash_map::DefaultHasher;
 
-use crate::{EncoderConfig, QuantizerBackend, Repeat};
+use crate::QuantizerBackend;
+#[cfg(feature = "std")]
+use crate::{EncoderConfig, Repeat};
 
 pub(crate) fn normalized_float_bits(value: f32) -> u32 {
     if value == 0.0 { 0 } else { value.to_bits() }
@@ -20,6 +24,7 @@ pub(crate) fn quantizer_uses_dithering(backend: QuantizerBackend) -> bool {
 /// scheduling and the portable decode aliases select no GIF bitstream tools.
 /// Keep frame-difference tolerance whenever transparency optimization is
 /// enabled so this digest also works for native configs reused for animation.
+#[cfg(feature = "std")]
 pub(crate) fn resolved_fingerprint(
     config: &EncoderConfig,
     backend: Option<QuantizerBackend>,

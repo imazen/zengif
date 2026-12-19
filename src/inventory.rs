@@ -419,10 +419,7 @@ fn walk_inner(w: &mut Walker<'_>) -> Result<(), WalkError> {
         );
     }
     if w.limits.max_decompression_ratio.is_some() {
-        header_detail.push_str(
-            "; a frame may also be refused by the decompression-ratio limit (it depends on how \
-             much the reader has pulled ahead)",
-        );
+        header_detail.push_str("; a frame may also be refused by the decompression-ratio limit");
     }
     w.push(
         Part::new(

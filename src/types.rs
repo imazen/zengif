@@ -3,7 +3,6 @@
 #[cfg(not(feature = "std"))]
 use alloc::{string::String, vec::Vec};
 
-#[cfg(feature = "std")]
 use crate::gif;
 
 use bytemuck::{Pod, Zeroable};
@@ -182,8 +181,6 @@ impl DisposalMethod {
     }
 }
 
-// gif crate's DisposalMethod is only available with std feature
-#[cfg(feature = "std")]
 impl DisposalMethod {
     pub(crate) fn from_gif(d: gif::DisposalMethod) -> Self {
         match d {
@@ -215,8 +212,6 @@ pub enum Repeat {
     Count(u16),
 }
 
-// gif crate's Repeat is only available with std feature
-#[cfg(feature = "std")]
 impl Repeat {
     pub(crate) fn from_gif(r: gif::Repeat) -> Self {
         match r {

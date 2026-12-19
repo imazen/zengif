@@ -6,29 +6,29 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zengif.txt 547 lines (supported surface) | zengif.features.txt 37 added (features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,std,zenquant) | zengif.internal.txt 36 lines (24 hidden + 20 excluded-feature)
+# files: zengif.txt 563 lines (supported surface) | zengif.features.txt 37 added (features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,std,zenquant) | zengif.internal.txt 38 lines (26 hidden + 20 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        50
+#   pub types (struct/enum/trait/alias)        52
 #   pub consts/statics                          7
 #   free functions                             19
-#   inherent methods                          181
-#   struct fields                             164
-#   enum variants                              64
+#   inherent methods                          187
+#   struct fields                             166
+#   enum variants                              68
 #   re-exports                                  2
-#   trait roster entries (type × trait)       138
-#   auto-trait-complete types                  35
-#   auto-trait exceptions                      11
+#   trait roster entries (type × trait)       143
+#   auto-trait-complete types                  36
+#   auto-trait exceptions                      12
 #
 # per-module pub lines:
-#   (root)                          392
+#   (root)                          406
 #   detect                           35
 #   heuristics                       30
 #   sweep                            34
 
-## items (491 lines)
+## items (505 lines)
 
 pub mod zengif
 pub use Stop
@@ -135,6 +135,13 @@ pub fn sweep::fingerprint(impl core::convert::Into<EncoderConfig>) -> u64
 pub fn sweep::plan(&sweep::SweepAxes, &sweep::QualityGrid) -> sweep::SweepPlan
 pub fn sweep::plan_constrained(&sweep::SweepAxes, &sweep::QualityGrid, core::option::Option<u8>, core::option::Option<u8>) -> sweep::SweepPlan
 pub fn sweep::variant_from_cell_id(&str) -> core::result::Result<sweep::SweepVariant, alloc::string::String>
+#[non_exhaustive] pub enum DecodeEvent
+pub DecodeEvent::Done
+pub DecodeEvent::Frame
+pub DecodeEvent::Frame::delay: u16
+pub DecodeEvent::Frame::index: usize
+pub DecodeEvent::Header
+pub DecodeEvent::NeedInput
 #[non_exhaustive] #[repr(u8)] pub enum DisposalMethod
 pub DisposalMethod::Background = 2
 pub DisposalMethod::Keep = 1
@@ -370,6 +377,13 @@ pub fn GifEncoderConfig::with_quantizer(self, Quantizer) -> Self
 pub fn GifEncoderConfig::with_repeat(self, Repeat) -> Self
 pub fn GifEncoderConfig::with_shared_palette(self, bool) -> Self
 pub fn GifEncoderConfig::with_transparency(self, bool) -> Self
+pub struct IncrementalDecoder<'a>
+pub fn IncrementalDecoder<'a>::finish(&mut self) -> Result<()>
+pub fn IncrementalDecoder<'a>::frame(&self) -> core::option::Option<zenpixels::pixel::view::PixelView<'_>>
+pub fn IncrementalDecoder<'a>::metadata(&self) -> core::option::Option<&Metadata>
+pub fn IncrementalDecoder<'a>::new(Limits, &'a dyn enough::Stop) -> Self
+pub fn IncrementalDecoder<'a>::push(&mut self, &[u8]) -> Result<(usize, DecodeEvent)>
+pub fn IncrementalDecoder<'a>::stats(&self) -> &Stats
 #[non_exhaustive] pub struct Limits
 pub Limits::max_animation_ms: core::option::Option<u64>
 pub Limits::max_decompression_ratio: core::option::Option<f64>
@@ -522,9 +536,10 @@ pub type DecodeError = GifError
 pub type EncodeError = GifError
 pub type Result<T> = core::result::Result<T, whereat::at::At<GifError>>
 
-## trait impls (44 types)
+## trait impls (45 types)
 
 ComposedFrame: Clone, Debug
+DecodeEvent: Clone, Copy, Debug, Eq, PartialEq
 DisposalMethod: Clone, Copy, Debug, Default, Eq, PartialEq
 EncoderConfig: Clone, Debug, From<&sweep::SweepVariant>
 FrameInput: Clone, Debug
@@ -571,7 +586,7 @@ whereat::at::At<zencodec::error::CodecError>: From<GifError>
 
 ## auto traits
 
-35 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+36 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 Decoder<'a, R>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 EncodeRequest<'a>: !RefUnwindSafe !UnwindSafe
 Encoder<'a>: !Freeze !RefUnwindSafe !Sync !UnwindSafe
@@ -582,4 +597,5 @@ GifDecodeJob: !RefUnwindSafe !UnwindSafe
 GifDecoder<'a>: !RefUnwindSafe !UnwindSafe
 GifEncodeJob: !RefUnwindSafe !UnwindSafe
 GifEncoder: !RefUnwindSafe !UnwindSafe
+IncrementalDecoder<'a>: !Freeze !RefUnwindSafe !Sync !UnwindSafe
 Stats: !Freeze

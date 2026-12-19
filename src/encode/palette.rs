@@ -1,5 +1,7 @@
 //! Palette strategies and frame differencing logic.
 
+use alloc::vec::Vec;
+
 use crate::types::Rgba;
 
 /// Strategy for palette selection during encoding.

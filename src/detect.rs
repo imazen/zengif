@@ -552,7 +552,6 @@ impl GifProbe {
     }
 }
 
-#[cfg(feature = "std")]
 impl zencodec::decode::SourceEncodingDetails for GifProbe {
     fn source_generic_quality(&self) -> Option<f32> {
         None

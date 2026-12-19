@@ -2,14 +2,11 @@
 
 use alloc::fmt;
 use alloc::vec::Vec;
-use std::error;
-use std::io;
-use std::io::Write;
+use core::error;
 
 use weezl::{BitOrder, encode::Encoder as LzwEncoder};
 
-use crate::gif::common::{Block, DisposalMethod, Extension, Frame};
-use crate::gif::traits::WriteBytesExt;
+use crate::gif::common::{Block, DisposalMethod, Extension, Frame, Repeat};
 
 /// The image has incorrect properties, making it impossible to encode as a gif.
 #[derive(Debug)]
@@ -47,8 +44,6 @@ pub enum EncodingError {
     WriterNotFound,
     /// Returned if the to image is not encodable as a gif.
     Format(EncodingFormatError),
-    /// Wraps `std::io::Error`.
-    Io(io::Error),
 }
 
 impl fmt::Display for EncodingError {
@@ -60,7 +55,6 @@ impl fmt::Display for EncodingError {
             }
             Self::OutOfMemory => fmt.write_str("Out of Memory"),
             Self::WriterNotFound => fmt.write_str("Writer Not Found"),
-            Self::Io(err) => err.fmt(fmt),
             Self::Format(err) => err.fmt(fmt),
         }
     }
@@ -73,16 +67,8 @@ impl error::Error for EncodingError {
             Self::FrameBufferTooSmallForDimensions => None,
             Self::OutOfMemory => None,
             Self::WriterNotFound => None,
-            Self::Io(err) => Some(err),
             Self::Format(err) => Some(err),
         }
-    }
-}
-
-impl From<io::Error> for EncodingError {
-    #[cold]
-    fn from(err: io::Error) -> Self {
-        Self::Io(err)
     }
 }
 
@@ -90,21 +76,6 @@ impl From<EncodingFormatError> for EncodingError {
     #[cold]
     fn from(err: EncodingFormatError) -> Self {
         Self::Format(err)
-    }
-}
-
-/// Number of repetitions
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Repeat {
-    /// Finite number of repetitions
-    Finite(u16),
-    /// Infinite number of repetitions
-    Infinite,
-}
-
-impl Default for Repeat {
-    fn default() -> Self {
-        Self::Finite(0)
     }
 }
 
@@ -149,7 +120,7 @@ impl ExtensionData {
     }
 }
 
-impl<W: Write> Encoder<W> {
+impl<W: Output> Encoder<W> {
     /// Creates a new encoder.
     ///
     /// `global_palette` gives the global color palette in the format `[r, g, b, ...]`,
@@ -205,11 +176,33 @@ impl<W: Write> Encoder<W> {
             (frame.width > 0 && frame.height > 0) || frame.buffer.is_empty(),
             "the frame has 0 pixels, but non-empty buffer"
         );
-        self.write_frame_header(frame)?;
-        self.write_image_block(&frame.buffer)
+        self.buffer.clear();
+        self.buffer
+            .try_reserve(frame.buffer.len() / 4)
+            .map_err(|_| EncodingError::OutOfMemory)?;
+        lzw_encode(&frame.buffer, &mut self.buffer);
+
+        let palette = match frame.palette.as_deref() {
+            Some(palette) => Some(Self::check_color_table(palette)?),
+            None if self.global_palette => None,
+            None => return Err(EncodingFormatError::MissingColorPalette.into()),
+        };
+        let table_bytes = palette.map_or(0, |(bytes, padding, _)| bytes.len() + padding * 3);
+        let compressed = self.buffer.len();
+        // Reserve the entire frame before emitting its header. The size includes the
+        // GCE, image descriptor, sub-block length bytes and terminator.
+        let additional = 19 + table_bytes + compressed + compressed.div_ceil(255);
+        self.writer()?.reserve(additional)?;
+        self.write_frame_header(frame, palette)?;
+        let writer = self.w.as_mut().ok_or(EncodingError::WriterNotFound)?;
+        Self::write_encoded_image_block(writer, &self.buffer)
     }
 
-    fn write_frame_header(&mut self, frame: &Frame<'_>) -> Result<(), EncodingError> {
+    fn write_frame_header(
+        &mut self,
+        frame: &Frame<'_>,
+        palette: Option<(&[u8], usize, u8)>,
+    ) -> Result<(), EncodingError> {
         self.write_extension(ExtensionData::new_control_ext(
             frame.delay,
             frame.dispose,
@@ -220,20 +213,9 @@ impl<W: Write> Encoder<W> {
         if frame.interlaced {
             flags |= 0b0100_0000;
         }
-        let palette = match frame.palette {
-            Some(ref palette) => {
-                flags |= 0b1000_0000;
-                let (palette, padding, table_size) = Self::check_color_table(palette)?;
-                flags |= table_size;
-                Some((palette, padding))
-            }
-            None if self.global_palette => None,
-            _ => {
-                return Err(EncodingError::from(
-                    EncodingFormatError::MissingColorPalette,
-                ));
-            }
-        };
+        if let Some((_, _, table_size)) = palette {
+            flags |= 0x80 | table_size;
+        }
         let mut tmp = tmp_buf::<10>();
         tmp.write_le(Block::Image as u8)?;
         tmp.write_le(frame.left)?;
@@ -243,21 +225,10 @@ impl<W: Write> Encoder<W> {
         tmp.write_le(flags)?;
         let writer = self.writer()?;
         tmp.finish(&mut *writer)?;
-        if let Some((palette, padding)) = palette {
+        if let Some((palette, padding, _)) = palette {
             Self::write_color_table(writer, palette, padding)?;
         }
         Ok(())
-    }
-
-    fn write_image_block(&mut self, data: &[u8]) -> Result<(), EncodingError> {
-        self.buffer.clear();
-        self.buffer
-            .try_reserve(data.len() / 4)
-            .map_err(|_| EncodingError::OutOfMemory)?;
-        lzw_encode(data, &mut self.buffer);
-
-        let writer = self.w.as_mut().ok_or(EncodingError::WriterNotFound)?;
-        Self::write_encoded_image_block(writer, &self.buffer)
     }
 
     fn write_encoded_image_block(
@@ -276,7 +247,7 @@ impl<W: Write> Encoder<W> {
             writer.write_le(last_block.len() as u8)?;
             writer.write_all(last_block)?;
         }
-        writer.write_le(0u8).map_err(Into::into)
+        writer.write_le(0u8)
     }
 
     fn write_color_table(
@@ -339,7 +310,7 @@ impl<W: Write> Encoder<W> {
                 tmp.finish(&mut *writer)?;
             }
         }
-        writer.write_le(0u8).map_err(Into::into)
+        writer.write_le(0u8)
     }
 
     /// Writes the logical screen desriptor
@@ -351,7 +322,7 @@ impl<W: Write> Encoder<W> {
         tmp.write_le(flags)?; // packed field
         tmp.write_le(0u8)?; // bg index
         tmp.write_le(0u8)?; // aspect ratio
-        Ok(tmp.finish(self.writer()?)?)
+        tmp.finish(self.writer()?)
     }
 
     /// Gets a reference to the writer instance used by this encoder.
@@ -374,7 +345,7 @@ impl<W: Write> Encoder<W> {
 
     /// Write the final tailer.
     fn write_trailer(&mut self) -> Result<(), EncodingError> {
-        Ok(self.writer()?.write_le(Block::Trailer as u8)?)
+        self.writer()?.write_le(Block::Trailer as u8)
     }
 
     #[inline]
@@ -407,7 +378,7 @@ fn lzw_encode(data: &[u8], buffer: &mut Vec<u8>) {
 }
 
 /// GIF encoder.
-pub struct Encoder<W: Write> {
+pub struct Encoder<W: Output> {
     w: Option<W>,
     global_palette: bool,
     width: u16,
@@ -415,7 +386,7 @@ pub struct Encoder<W: Write> {
     buffer: Vec<u8>,
 }
 
-impl<W: Write> Drop for Encoder<W> {
+impl<W: Output> Drop for Encoder<W> {
     fn drop(&mut self) {
         if self.w.is_some() {
             let _ = self.write_trailer();
@@ -461,25 +432,76 @@ fn test_flag_size() {
     }
 }
 
+/// Private byte output used by Vec-backed encoders and fixed-size headers.
+pub(crate) trait Output {
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), EncodingError>;
+
+    fn reserve(&mut self, _additional: usize) -> Result<(), EncodingError> {
+        Ok(())
+    }
+
+    #[inline]
+    fn write_le(&mut self, value: impl LittleEndian) -> Result<(), EncodingError> {
+        value.write(self)
+    }
+}
+
+pub(crate) trait LittleEndian {
+    fn write(self, output: &mut (impl Output + ?Sized)) -> Result<(), EncodingError>;
+}
+
+impl LittleEndian for u8 {
+    #[inline]
+    fn write(self, output: &mut (impl Output + ?Sized)) -> Result<(), EncodingError> {
+        output.write_all(&[self])
+    }
+}
+
+impl LittleEndian for u16 {
+    #[inline]
+    fn write(self, output: &mut (impl Output + ?Sized)) -> Result<(), EncodingError> {
+        output.write_all(&self.to_le_bytes())
+    }
+}
+
+impl Output for Vec<u8> {
+    #[inline]
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), EncodingError> {
+        Output::reserve(self, bytes.len())?;
+        self.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    #[inline]
+    fn reserve(&mut self, additional: usize) -> Result<(), EncodingError> {
+        self.try_reserve(additional)
+            .map_err(|_| EncodingError::OutOfMemory)
+    }
+}
+
+impl<T: Output + ?Sized> Output for &mut T {
+    #[inline]
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), EncodingError> {
+        (**self).write_all(bytes)
+    }
+
+    #[inline]
+    fn reserve(&mut self, additional: usize) -> Result<(), EncodingError> {
+        (**self).reserve(additional)
+    }
+}
+
 struct Buf<const N: usize> {
     buf: [u8; N],
     pos: usize,
 }
 
-impl<const N: usize> Write for Buf<N> {
+impl<const N: usize> Output for Buf<N> {
     #[inline(always)]
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let len = buf.len();
-        let pos = self.pos;
-        self.buf
-            .get_mut(pos..pos + len)
-            .ok_or(io::ErrorKind::WriteZero)?
-            .copy_from_slice(buf);
-        self.pos += len;
-        Ok(len)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
+    fn write_all(&mut self, buf: &[u8]) -> Result<(), EncodingError> {
+        let end = self.pos + buf.len();
+        self.buf[self.pos..end].copy_from_slice(buf);
+        self.pos = end;
         Ok(())
     }
 }
@@ -493,7 +515,7 @@ fn tmp_buf<const N: usize>() -> Buf<N> {
 
 impl<const N: usize> Buf<N> {
     #[inline(always)]
-    fn finish(&self, mut w: impl Write) -> io::Result<()> {
+    fn finish(&self, mut w: impl Output) -> Result<(), EncodingError> {
         debug_assert_eq!(self.pos, N);
         w.write_all(&self.buf)
     }
