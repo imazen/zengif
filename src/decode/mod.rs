@@ -81,6 +81,55 @@ mod tests {
     ];
 
     #[test]
+    fn incremental_decoder_rejects_pushes_after_a_parse_error() {
+        let mut decoder = IncrementalDecoder::new(Limits::default(), &Unstoppable);
+        let mut bad_header = MINIMAL_GIF.to_vec();
+        bad_header[3..6].copy_from_slice(b"90z");
+        let error = decoder.push(&bad_header).unwrap_err();
+        assert!(matches!(
+            error.error(),
+            GifError::UnsupportedVersion { version } if version == b"90z"
+        ));
+        let error = decoder.push(MINIMAL_GIF).unwrap_err();
+        assert!(matches!(
+            error.error(),
+            GifError::InvalidDecoderState { .. }
+        ));
+    }
+
+    #[test]
+    fn reader_retries_interrupted_input_and_can_return_its_stats() {
+        struct InterruptOnce {
+            interrupted: bool,
+            data: &'static [u8],
+        }
+        impl std::io::Read for InterruptOnce {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.interrupted {
+                    self.data.read(buf)
+                } else {
+                    self.interrupted = true;
+                    Err(std::io::ErrorKind::Interrupted.into())
+                }
+            }
+        }
+
+        let reader = InterruptOnce {
+            interrupted: false,
+            data: MINIMAL_GIF,
+        };
+        let mut decoder =
+            Decoder::with_owned_stop(reader, Limits::default(), std::sync::Arc::new(Unstoppable))
+                .unwrap();
+        assert_eq!(decoder.frame_index(), 0);
+        let frames = decoder.decode_all().unwrap();
+        assert_eq!(decoder.frame_index(), 1);
+        assert_eq!(decoder.repeat(), crate::Repeat::Once);
+        assert_eq!(frames[0].pixels, [crate::Rgba::rgb(255, 0, 0)]);
+        assert!(decoder.into_stats().peak() >= 4);
+    }
+
+    #[test]
     fn decode_minimal_gif() {
         let limits = Limits::default();
 

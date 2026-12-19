@@ -1,6 +1,6 @@
 [package]
 name = "zengif"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT OR Apache-2.0"
@@ -12,7 +12,6 @@ categories = ["multimedia::images", "encoding"]
 readme = "README.crates.md"
 include = [
     "/src/**",
-    "/examples/**",
     "/README.crates.md",
     "/CHANGELOG.md",
     "/LICENSE*",
@@ -34,7 +33,7 @@ std = ["weezl/std", "enough/std", "whereat/std", "zencodec/std", "linear-srgb/st
 __expert = ["std"]
 
 # Color quantization backends (choose one or more)
-# zenquant: Best perceptual quality (butteraugli/SSIMULACRA2), AGPL-3.0-or-later
+# zenquant: Best perceptual quality (butteraugli/SSIMULACRA2), AGPL-3.0 or commercial
 zenquant = ["dep:zenquant", "dep:num-traits"]
 # quantette: Oklab k-means, high quality, fast, MIT/Apache-2.0
 quantette = ["std", "dep:quantette"]
@@ -77,7 +76,7 @@ garb = { version = "0.3.0", default-features = false }
 # Color quantization backends (optional)
 imagequant = { version = "4.4.1", optional = true }
 quantizr = { version = "1.4.3", optional = true }
-zenquant = { version = "0.1.4", optional = true, default-features = false }
+zenquant = { version = "0.2.0", optional = true, default-features = false }
 # Square root for shared-palette error measurement on alloc-only builds.
 num-traits = { version = "0.2.19", optional = true, default-features = false, features = ["libm"] }
 quantette = { version = "0.6.0", optional = true, default-features = false, features = ["kmeans", "std"] }

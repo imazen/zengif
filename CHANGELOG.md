@@ -9,32 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-19
+
 ### Added
 
-- Decode GIFs from borrowed bytes and encode palette-based animations with
-  `no_std + alloc`. Incremental decoding yields native zenpixels frames as
-  their data arrives and shares its parser with the `std::io::Read` adapter.
-- Generate GIF palettes with zenquant in alloc-only builds by enabling
-  `zenquant` with default features disabled.
+- Decode GIFs from borrowed bytes or feed `IncrementalDecoder` a chunk at a
+  time with `no_std + alloc`. Both paths compose frames into native zenpixels
+  storage and share the parser used by `std::io::Read`.
+- Encode indexed animations in alloc-only builds. Enable `zenquant` with
+  default features disabled to generate palettes from RGBA pixels.
 
 ### Fixed
 
-- Decode valid small interlaced GIFs that previously failed with `image truncated`.
-- Report truncated interlaced frames as incomplete input without reading past
-  their image data.
-- Read `ANIMEXTS1.0` loop counts when `NETSCAPE2.0` is absent and expose
-  complete comment extensions through native GIF metadata.
+- Decode small interlaced GIFs and report incomplete image data on truncation.
+- Read `ANIMEXTS1.0` loop counts when `NETSCAPE2.0` is absent and expose complete
+  comment extensions through native GIF metadata.
+- Reserve a transparent entry within the shared palette's color limit. Alpha
+  below 128 maps to transparency with the zenquant backend.
+- Map frames against the caller's global palette when supplied. Keep visible
+  colors separate from transparent entries even when their RGB values match.
+- Honor cancellation during output-info probing and shared palette training.
+  Preserve zenquant's error origin, details, and cancellation reason in the
+  zengif `whereat` trace.
+
+### Breaking changes
+
+- Public conversions from image-gif types were removed. Use zengif's frame
+  and disposal types directly. The adapted GIF implementation is private.
 
 ### Changed
 
-- Use `weezl 0.2.x` for GIF LZW. Nonconforming streams that declare a minimum
-  code size of 1 use the same code-width rule as GIFLIB.
-- Build the private GIF parser with `no_std + alloc`; the standard I/O adapters
-  remain under the `std` feature.
-- Keep still and animation canvases in native `zenpixels::PixelBuf` storage
-  across zencodec encode and decode.
-- Remove public conversions from image-gif types. The production GIF
-  implementation is private to zengif.
+- Use zenquant 0.2 for palette generation. Its fused math can change palette
+  bytes compared with earlier releases.
+- Use weezl 0.2 for LZW. Streams that declare the nonconforming minimum code
+  size of 1 follow GIFLIB's code-width rule.
+- Keep still and animation canvases in native zenpixels storage across
+  zencodec encode and decode.
 
 ## [0.8.0] - 2026-12-09
 

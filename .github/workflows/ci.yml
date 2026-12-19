@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, review/zenmeta-integration]
+    tags: ["v*"]
   pull_request:
     branches: [main]
 
@@ -58,6 +59,9 @@ jobs:
 
       - name: Test (no default features)
         run: cargo test --no-default-features --lib --tests
+
+      - name: Test (alloc-only zenquant)
+        run: cargo test --no-default-features --features zenquant --lib --tests
 
       - name: Test (std only, no quantizer)
         run: cargo test --no-default-features --features std

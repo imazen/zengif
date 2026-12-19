@@ -469,7 +469,10 @@ impl EncoderConfig {
         self
     }
 
-    /// Set a global palette.
+    /// Set the global palette used for frames without their own palette.
+    ///
+    /// A frame whose transparency cannot be represented uses a local palette
+    /// when a quantizer is enabled. Indexed-only builds return an error.
     #[must_use]
     pub fn global_palette(mut self, palette: Vec<Rgba>) -> Self {
         self.global_palette = Some(palette);

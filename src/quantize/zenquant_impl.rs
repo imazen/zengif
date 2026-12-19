@@ -1,12 +1,12 @@
 //! zenquant quantizer backend.
 
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, vec::Vec};
 
 use super::{QuantizeConfig, QuantizedFrame, QuantizerTrait, compute_sample_indices};
 use crate::error::{GifError, Result};
 use crate::types::Rgba;
 use enough::Stop;
-use whereat::at;
+use whereat::{At, at};
 
 pub(crate) fn zenquant_quality(quality: u8) -> zenquant::Quality {
     match quality {
@@ -20,19 +20,12 @@ pub(crate) fn zenquant_quality(quality: u8) -> zenquant::Quality {
 ///
 /// Uses the zenquant library for perceptual-quality color quantization.
 /// Produces the best butteraugli/SSIMULACRA2 scores among available backends.
-/// AGPL-3.0-or-later licensed.
+/// Available under AGPL-3.0 or a commercial license.
 pub struct ZenquantQuantizer {
     sample_cap: Option<usize>,
     max_colors: u16,
     /// Cached QuantizeResult for shared palette mode.
     cached_result: Option<zenquant::QuantizeResult>,
-    /// Shared palette bytes as committed to the GIF global color table
-    /// (may carry an appended reserved transparent entry).
-    shared_palette_bytes: Option<Vec<u8>>,
-    /// Reserved transparent slot appended to the shared palette when the
-    /// stream needs transparency (frame-diff markers / transparent source)
-    /// but zenquant's palette carries no transparent entry of its own.
-    shared_transparent: Option<u8>,
 }
 
 impl ZenquantQuantizer {
@@ -46,8 +39,6 @@ impl ZenquantQuantizer {
             sample_cap,
             max_colors,
             cached_result: None,
-            shared_palette_bytes: None,
-            shared_transparent: None,
         }
     }
 
@@ -63,97 +54,88 @@ impl ZenquantQuantizer {
             ._with_dither_strength(config.dithering)
     }
 
-    /// Convert zengif Rgba pixels to zenquant RGBA pixels.
-    ///
-    /// Both types have identical layout (r, g, b, a as u8), but are
-    /// distinct types. We use bytemuck for zero-copy conversion.
-    fn convert_pixels(pixels: &[Rgba]) -> &[zenquant::RGBA<u8>] {
-        // Safety: Rgba and rgb::RGBA<u8> have identical repr(C) layout.
-        // Both are { r: u8, g: u8, b: u8, a: u8 } with no padding.
-        // We use bytemuck to verify this at compile time.
-        bytemuck::cast_slice(pixels)
-    }
-
-    /// Map a zenquant failure, preserving `Cancelled` as a real cancellation
-    /// rather than a generic quantization error.
-    fn map_zq_err(e: zenquant::QuantizeError, message: &'static str) -> whereat::At<GifError> {
-        match e {
-            zenquant::QuantizeError::Cancelled(r) => at!(GifError::Cancelled(r)),
-            _ => at!(GifError::QuantizationFailed { message }),
-        }
-    }
-
-    /// Shared post-processing for [`quantize_frame`](QuantizerTrait::quantize_frame)
-    /// and its `_with_stop` variant.
-    fn finish_quantize(
-        result: zenquant::QuantizeResult,
-        pixels: &[Rgba],
-    ) -> Result<QuantizedFrame> {
-        let transparent_index = result.transparent_index();
-
-        // Post-process: ensure alpha==0 pixels map to transparent index.
-        // Only remap if we have a valid transparent palette entry.
-        // If there is no transparent entry, skip remapping — pixels get their
-        // nearest quantized color, which is acceptable degradation.
-        let mut indices = result.indices().to_vec();
-        if let Some(ti) = transparent_index {
-            for (i, p) in pixels.iter().enumerate() {
-                if p.a == 0 {
-                    indices[i] = ti;
+    /// GIF uses a single alpha bit. Borrow input that already uses it.
+    fn binary_pixels<'a>(
+        pixels: &'a [Rgba],
+        stop: &dyn Stop,
+    ) -> Result<Cow<'a, [zenquant::RGBA<u8>]>> {
+        const POLL_PIXELS: usize = 8192;
+        let pixels: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(pixels);
+        for chunk in pixels.chunks(POLL_PIXELS) {
+            stop.check()
+                .map_err(|reason| at!(GifError::Cancelled(reason)))?;
+            if chunk.iter().any(|pixel| pixel.a != 0 && pixel.a != 255) {
+                let mut binary = Vec::new();
+                binary.try_reserve_exact(pixels.len()).map_err(|_| {
+                    at!(GifError::AllocationFailed {
+                        requested: pixels.len() as u64 * 4
+                    })
+                })?;
+                for chunk in pixels.chunks(POLL_PIXELS) {
+                    stop.check()
+                        .map_err(|reason| at!(GifError::Cancelled(reason)))?;
+                    binary.extend(chunk.iter().map(|&pixel| {
+                        zenquant::RGBA::new(
+                            pixel.r,
+                            pixel.g,
+                            pixel.b,
+                            if pixel.a < 128 { 0 } else { 255 },
+                        )
+                    }));
                 }
+                return Ok(Cow::Owned(binary));
             }
         }
+        Ok(Cow::Borrowed(pixels))
+    }
 
+    #[track_caller]
+    fn map_zq_err(error: At<zenquant::QuantizeError>, message: &'static str) -> At<GifError> {
+        let cause = error.error().clone();
+        error
+            .map_error(|error| match error {
+                zenquant::QuantizeError::Cancelled(reason) => GifError::Cancelled(reason),
+                _ => GifError::QuantizationFailed { message },
+            })
+            .at()
+            .at_crate(crate::at_crate_info())
+            .at_data(|| cause)
+    }
+
+    fn quantize_binary(
+        pixels: &[zenquant::RGBA<u8>],
+        width: u16,
+        height: u16,
+        config: &zenquant::QuantizeConfig,
+        stop: &dyn Stop,
+    ) -> Result<QuantizedFrame> {
+        let result = zenquant::quantize_rgba_with_stop(
+            pixels,
+            usize::from(width),
+            usize::from(height),
+            config,
+            stop,
+        )
+        .map_err(|error| Self::map_zq_err(error, "zenquant quantization failed"))?;
+        Self::finish_quantize(result)
+    }
+
+    fn finish_quantize(result: zenquant::QuantizeResult) -> Result<QuantizedFrame> {
+        let indices = result.indices();
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(indices.len()).map_err(|_| {
+            at!(GifError::AllocationFailed {
+                requested: indices.len() as u64
+            })
+        })?;
+        pixels.extend_from_slice(indices);
+        let transparent_index = result
+            .transparent_index()
+            .filter(|index| pixels.contains(index));
         Ok(QuantizedFrame {
             palette: Self::palette_to_bytes(&result),
-            pixels: indices,
+            pixels,
             transparent_index,
-        })
-    }
-
-    /// Shared post-processing for
-    /// [`quantize_frame_with_palette`](QuantizerTrait::quantize_frame_with_palette)
-    /// and its `_with_stop` variant.
-    fn finish_quantize_with_palette(
-        &self,
-        result: zenquant::QuantizeResult,
-        pixels: &[Rgba],
-    ) -> Result<QuantizedFrame> {
-        // Prefer the remap's own transparent entry; fall back to the slot
-        // reserved at shared-palette build time (sweep issue #14).
-        let transparent_index = result.transparent_index().or(self.shared_transparent);
-        // The frame must reference the palette as COMMITTED to the global
-        // color table (which may carry the appended reserved entry).
-        let palette_bytes = self
-            .shared_palette_bytes
-            .clone()
-            .unwrap_or_else(|| Self::palette_to_bytes(&result));
-
-        // Post-process: ensure alpha==0 pixels map to the transparent index.
-        let mut indices = result.indices().to_vec();
-        let mut used_transparent = false;
-        if let Some(ti) = transparent_index {
-            for (i, p) in pixels.iter().enumerate() {
-                if p.a == 0 {
-                    indices[i] = ti;
-                    used_transparent = true;
-                }
-            }
-        }
-
-        // Declare the transparent index whenever zenquant's own remap used
-        // one (its indices may already reference it beyond our a==0 loop);
-        // the reserved fallback slot is declared only when actually used.
-        let declared = match (result.transparent_index(), used_transparent) {
-            (Some(ti), _) => Some(ti),
-            (None, true) => self.shared_transparent,
-            (None, false) => None,
-        };
-
-        Ok(QuantizedFrame {
-            palette: palette_bytes,
-            pixels: indices,
-            transparent_index: declared,
         })
     }
 
@@ -202,18 +184,9 @@ impl QuantizerTrait for ZenquantQuantizer {
         stop: &dyn Stop,
     ) -> Result<QuantizedFrame> {
         let zq_config = self.make_config(config);
-        let zq_pixels = Self::convert_pixels(pixels);
+        let zq_pixels = Self::binary_pixels(pixels, stop)?;
 
-        let result = zenquant::quantize_rgba_with_stop(
-            zq_pixels,
-            width as usize,
-            height as usize,
-            &zq_config,
-            stop,
-        )
-        .map_err(|e| Self::map_zq_err(e, "zenquant quantization failed"))?;
-
-        Self::finish_quantize(result, pixels)
+        Self::quantize_binary(&zq_pixels, width, height, &zq_config, stop)
     }
 
     fn build_shared_palette(
@@ -226,49 +199,36 @@ impl QuantizerTrait for ZenquantQuantizer {
     ) -> Result<Vec<u8>> {
         stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
 
-        // Multi-frame streams need a transparent slot for frame-diff markers
-        // (unchanged pixels are encoded as transparent); a transparent source
-        // needs one regardless. zenquant only reserves an entry when the
-        // INPUT contains transparency, so for typical fully-opaque animations
-        // we cap the palette at 255 and append a reserved slot ourselves
-        // (sweep issue #14 — without it, diff markers were nearest-RGB-mapped
-        // onto an opaque entry and unchanged regions were repainted).
-        let needs_transparent = config.use_background
-            && (frames.len() > 1 || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
-
-        let mut zq_config = self.make_config(config);
-        if needs_transparent {
-            zq_config = zq_config.with_max_colors(u32::from(self.max_colors - 1));
+        if width == 0 || height == 0 {
+            return Err(at!(GifError::ZeroDimensionFrame {
+                frame_index: 0,
+                frame_width: width,
+                frame_height: height,
+            }));
         }
+
         let sample_indices = compute_sample_indices(frames.len(), config.max_palette_frames);
-
-        // Build ImgRef slices for sampled frames
-        let sampled_pixels: Vec<&[zenquant::RGBA<u8>]> = sample_indices
+        let sampled = sample_indices
+            .into_iter()
+            .map(|index| Self::binary_pixels(frames[index], stop))
+            .collect::<Result<Vec<_>>>()?;
+        let mut img_refs: Vec<_> = sampled
             .iter()
-            .map(|&idx| Self::convert_pixels(frames[idx]))
+            .map(|pixels| zenquant::ImgRef::new(&**pixels, width as usize, height as usize))
             .collect();
 
-        let img_refs: Vec<zenquant::ImgRef<'_, zenquant::RGBA<u8>>> = sampled_pixels
-            .iter()
-            .map(|pixels| zenquant::ImgRef::new(pixels, width as usize, height as usize))
-            .collect();
+        // Frame differencing needs a transparent entry even when all the
+        // sampled frames are opaque. Let the quantizer reserve that entry.
+        let transparent = [zenquant::RGBA::new(0, 0, 0, 0)];
+        if config.use_background && frames.len() > 1 && !img_refs.is_empty() {
+            img_refs.push(zenquant::ImgRef::new(&transparent, 1, 1));
+        }
 
-        stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
-
+        let zq_config = self.make_config(config);
         let result = zenquant::build_palette_rgba_with_stop(&img_refs, &zq_config, stop)
-            .map_err(|e| Self::map_zq_err(e, "zenquant palette building failed"))?;
-
-        let mut palette_bytes = Self::palette_to_bytes(&result);
-        self.shared_transparent = if needs_transparent && result.transparent_index().is_none() {
-            debug_assert!(palette_bytes.len() < usize::from(self.max_colors) * 3);
-            let idx = (palette_bytes.len() / 3) as u8;
-            palette_bytes.extend_from_slice(&[0, 0, 0]);
-            Some(idx)
-        } else {
-            result.transparent_index()
-        };
+            .map_err(|error| Self::map_zq_err(error, "zenquant palette building failed"))?;
+        let palette_bytes = Self::palette_to_bytes(&result);
         self.cached_result = Some(result);
-        self.shared_palette_bytes = Some(palette_bytes.clone());
 
         Ok(palette_bytes)
     }
@@ -307,38 +267,35 @@ impl QuantizerTrait for ZenquantQuantizer {
         })?;
 
         let zq_config = self.make_config(config);
-        let zq_pixels = Self::convert_pixels(pixels);
+        let zq_pixels = Self::binary_pixels(pixels, stop)?;
 
         let result = match cached.remap_rgba_with_stop(
-            zq_pixels,
+            &zq_pixels,
             width as usize,
             height as usize,
             &zq_config,
             stop,
         ) {
             Ok(result) => result,
-            Err(zenquant::QuantizeError::NoVisibleColors) => {
-                // A transparent prefix cannot supply colors for later frames.
-                // The encoder must attach this fresh result as a local table.
-                return self.quantize_frame_with_stop(
-                    pixels,
-                    width,
-                    height,
-                    _background,
-                    config,
-                    stop,
-                );
+            Err(error)
+                if matches!(
+                    error.error(),
+                    zenquant::QuantizeError::NoVisibleColors
+                        | zenquant::QuantizeError::NoTransparentColor
+                ) =>
+            {
+                // The shared palette cannot represent this frame. Encode it
+                // independently so the encoder can use a local color table.
+                return Self::quantize_binary(&zq_pixels, width, height, &zq_config, stop);
             }
             Err(error) => return Err(Self::map_zq_err(error, "zenquant remapping failed")),
         };
 
-        self.finish_quantize_with_palette(result, pixels)
+        Self::finish_quantize(result)
     }
 
     fn reset(&mut self) {
         self.cached_result = None;
-        self.shared_palette_bytes = None;
-        self.shared_transparent = None;
     }
 }
 
@@ -430,6 +387,128 @@ mod tests {
     }
 
     #[test]
+    fn shared_two_color_palette_can_reserve_transparency() {
+        let mut quantizer = ZenquantQuantizer::with_settings(None, 2);
+        let config = QuantizeConfig::default().max_palette_frames(1);
+        let opaque = [Rgba::rgb(255, 0, 0); 2];
+        let diff = [opaque[0], Rgba::TRANSPARENT];
+        let palette = quantizer
+            .build_shared_palette(&[&opaque, &opaque], 2, 1, &config, &enough::Unstoppable)
+            .unwrap();
+        let opaque_frame = quantizer
+            .quantize_frame_with_palette(&opaque, 2, 1, None, &config)
+            .unwrap();
+        assert_eq!(opaque_frame.transparent_index, None);
+        let frame = quantizer
+            .quantize_frame_with_palette(&diff, 2, 1, None, &config)
+            .unwrap();
+        assert_eq!(frame.palette, palette);
+        assert_eq!(frame.palette.len(), 6);
+        assert_eq!(Some(frame.pixels[1]), frame.transparent_index);
+        assert_ne!(frame.pixels[0], frame.pixels[1]);
+        let visible = usize::from(frame.pixels[0]) * 3;
+        assert_eq!(&palette[visible..visible + 3], &[255, 0, 0]);
+    }
+
+    #[test]
+    fn shared_palette_without_transparency_falls_back_for_a_clear_pixel() {
+        let mut quantizer = ZenquantQuantizer::new();
+        let config = QuantizeConfig::default();
+        let opaque = [Rgba::rgb(255, 0, 0), Rgba::rgb(0, 255, 0)];
+        let diff = [opaque[0], Rgba::TRANSPARENT];
+        let shared = quantizer
+            .build_shared_palette(&[&opaque], 2, 1, &config, &enough::Unstoppable)
+            .unwrap();
+        let frame = quantizer
+            .quantize_frame_with_palette(&diff, 2, 1, None, &config)
+            .unwrap();
+        assert_ne!(shared, frame.palette);
+        assert_eq!(Some(frame.pixels[1]), frame.transparent_index);
+        let opaque_again = quantizer
+            .quantize_frame_with_palette(&opaque, 2, 1, None, &config)
+            .unwrap();
+        assert_eq!(opaque_again.palette, shared);
+    }
+
+    #[test]
+    fn zenquant_error_keeps_dependency_location_and_input_details() {
+        let mut quantizer = ZenquantQuantizer::new();
+        let config = QuantizeConfig::default();
+        let error = quantizer
+            .quantize_frame(&[Rgba::BLACK], 2, 1, None, &config)
+            .unwrap_err();
+        assert!(matches!(error.error(), GifError::QuantizationFailed { .. }));
+        assert_eq!(error.crate_info().unwrap().name(), "zenquant");
+        assert!(error.frame_count() >= 2);
+        let trace = alloc::format!("{}", error.display_with_meta());
+        assert!(
+            trace.contains("https://github.com/imazen/zenquant/blob/"),
+            "{trace}"
+        );
+        assert!(
+            trace.contains("https://github.com/imazen/zengif/blob/"),
+            "{trace}"
+        );
+        let dependency_links: Vec<_> = trace
+            .lines()
+            .filter(|line| line.contains("/src/lib.rs#L"))
+            .collect();
+        assert!(dependency_links.len() >= 2, "{trace}");
+        assert!(
+            dependency_links
+                .iter()
+                .all(|link| link.contains("imazen/zenquant/blob/")),
+            "{trace}"
+        );
+        assert!(
+            trace.contains("pixel buffer length 1 does not match dimensions 2x1"),
+            "{trace}"
+        );
+    }
+
+    #[test]
+    fn shared_palette_rejects_zero_width_and_use_before_building() {
+        let mut quantizer = ZenquantQuantizer::default();
+        let config = QuantizeConfig::default();
+        let error = quantizer
+            .build_shared_palette(&[&[]], 0, 1, &config, &enough::Unstoppable)
+            .unwrap_err();
+        assert!(matches!(
+            error.error(),
+            GifError::ZeroDimensionFrame {
+                frame_width: 0,
+                frame_height: 1,
+                ..
+            }
+        ));
+        let error = quantizer
+            .quantize_frame_with_palette(&[Rgba::BLACK], 1, 1, None, &config)
+            .unwrap_err();
+        assert!(matches!(error.error(), GifError::QuantizationFailed { .. }));
+    }
+
+    #[test]
+    fn gif_encoding_maps_alpha_127_to_clear_and_128_to_opaque() {
+        let pixels = vec![Rgba::new(255, 0, 0, 127), Rgba::new(0, 255, 0, 128)];
+        let config = crate::EncoderConfig::new().quality(80);
+        let output = crate::encode_gif(
+            vec![crate::FrameInput::new(2, 1, 1, pixels)],
+            2,
+            1,
+            config,
+            crate::Limits::default(),
+            &enough::Unstoppable,
+        )
+        .unwrap();
+        let mut options = ::gif::DecodeOptions::new();
+        options.set_color_output(::gif::ColorOutput::RGBA);
+        let mut reader = options.read_info(output.as_slice()).unwrap();
+        let frame = reader.read_next_frame().unwrap().unwrap();
+        assert_eq!(frame.buffer[3], 0);
+        assert_eq!(&frame.buffer[4..8], &[0, 255, 0, 255]);
+    }
+
+    #[test]
     fn zenquant_reset_clears_cached_result() {
         let mut quantizer = ZenquantQuantizer::new();
         let config = QuantizeConfig::default();
@@ -457,6 +536,39 @@ mod cancellation_tests {
         fn check(&self) -> core::result::Result<(), enough::StopReason> {
             Err(enough::StopReason::Cancelled)
         }
+    }
+
+    #[test]
+    fn alpha_conversion_surfaces_the_stop_during_copy() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        struct StopDuringCopy(AtomicUsize);
+        impl Stop for StopDuringCopy {
+            fn check(&self) -> core::result::Result<(), enough::StopReason> {
+                if self.0.fetch_add(1, Ordering::Relaxed) == 1 {
+                    Err(enough::StopReason::TimedOut)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let stop = StopDuringCopy(AtomicUsize::new(0));
+        let error = ZenquantQuantizer::new()
+            .quantize_frame_with_stop(
+                &[Rgba::new(255, 0, 0, 127)],
+                1,
+                1,
+                None,
+                &QuantizeConfig::default(),
+                &stop,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.error(),
+            GifError::Cancelled(enough::StopReason::TimedOut)
+        ));
+        assert_eq!(error.crate_info().unwrap().name(), "zengif");
     }
 
     #[test]

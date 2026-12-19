@@ -1692,12 +1692,9 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
     fn output_info(&self, data: &[u8]) -> Result<OutputInfo, At<CodecError>> {
         self.check_file_size(data)?;
         let gif_limits = self.build_limits();
-        // Bounded probe before Decoder takes ownership of `gif_limits`.
-        let has_alpha = crate::detect::probe_with_limits(data, &gif_limits, &enough::Unstoppable)
-            .ok()
-            .is_none_or(|p| p.has_transparency);
-        let decoder =
-            SliceDecoder::new(data, gif_limits, &enough::Unstoppable).map_err(CodecError::of)?;
+        let stop: &dyn enough::Stop = &self.pulse;
+        let has_alpha = optional_probe(data, &gif_limits, stop)?.is_none_or(|p| p.has_transparency);
+        let decoder = SliceDecoder::new(data, gif_limits, stop).map_err(CodecError::of)?;
         let (width, height) = (decoder.width().into(), decoder.height().into());
 
         Ok(OutputInfo::full_decode(width, height, PixelFormat::RGBA8_SRGB).with_alpha(has_alpha))
