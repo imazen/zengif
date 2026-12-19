@@ -181,7 +181,12 @@ pub(super) fn compute_remap_rmse(original: &[Rgba], indices: &[u8], palette_rgb:
     if count == 0 {
         return 0.0;
     }
-    ((total as f64) / (count as f64)).sqrt() as f32
+    let mse = total as f64 / count as f64;
+    #[cfg(feature = "std")]
+    let rmse = mse.sqrt();
+    #[cfg(not(feature = "std"))]
+    let rmse = num_traits::Float::sqrt(mse);
+    rmse as f32
 }
 
 pub(super) fn compute_frame_diff_pooled(

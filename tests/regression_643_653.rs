@@ -15,7 +15,9 @@
 ))]
 
 use enough::Unstoppable;
-use zengif::{Decoder, EncoderConfig, FrameInput, Limits, Repeat, Rgba, decode_gif, encode_gif};
+#[cfg(feature = "std")]
+use zengif::Decoder;
+use zengif::{EncoderConfig, FrameInput, Limits, Repeat, Rgba, decode_gif, encode_gif};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -229,6 +231,7 @@ fn issue_643_triple_round_trip() {
 }
 
 /// Verify that the streaming decoder also works on re-encoded output.
+#[cfg(feature = "std")]
 #[test]
 fn issue_643_streaming_decode_of_reencoded() {
     let w = 4;
@@ -462,12 +465,9 @@ fn issue_653_disposal_method_keep_default() {
     let config = EncoderConfig::new().repeat(Repeat::Infinite);
     let encoded = encode_frames(frames, w, h, config);
 
-    // Decode with streaming decoder to inspect raw frame info
-    let cursor = std::io::Cursor::new(&encoded);
-    let mut decoder = Decoder::new(cursor, Limits::default(), &Unstoppable).unwrap();
-
-    let _frame1 = decoder.next_frame().unwrap().expect("frame 1 missing");
-    let frame2 = decoder.next_frame().unwrap().expect("frame 2 missing");
+    let (_, decoded) = decode_bytes(&encoded);
+    assert_eq!(decoded.len(), 2);
+    let frame2 = &decoded[1];
 
     // Both inputs describe full displays, so frame 2 must be entirely blue.
     let f2_center = frame2.pixels[(h as usize / 2) * w as usize + w as usize / 2];

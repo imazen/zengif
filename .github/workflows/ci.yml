@@ -115,6 +115,9 @@ jobs:
       - name: Check (wasm32-wasip1, no default features)
         run: cargo check --target wasm32-wasip1 --no-default-features
 
+      - name: Check (wasm32-wasip1, alloc-only zenquant)
+        run: cargo check --target wasm32-wasip1 --no-default-features --features zenquant
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest

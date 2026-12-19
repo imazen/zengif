@@ -1,5 +1,7 @@
 //! Streaming GIF encoder.
 
+#[cfg(all(feature = "zenquant", not(feature = "std")))]
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 #[cfg(any(

@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Decode GIFs from borrowed bytes and encode palette-based animations with
   `no_std + alloc`. Incremental decoding yields native zenpixels frames as
   their data arrives and shares its parser with the `std::io::Read` adapter.
+- Generate GIF palettes with zenquant in alloc-only builds by enabling
+  `zenquant` with default features disabled.
 
 ### Fixed
 

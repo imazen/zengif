@@ -32,15 +32,6 @@
 //! backends are the shipped tiers themselves; quality is the metric
 //! grid dial (0–100).
 
-#[cfg(not(feature = "std"))]
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    format,
-    string::{String, ToString},
-    vec,
-    vec::Vec,
-};
-#[cfg(feature = "std")]
 use std::collections::BTreeMap;
 
 use zencodec::encode::{EncodeParams, EncodeParamsError, EncoderConfig as _};
@@ -595,9 +586,6 @@ mod tests {
         for w in p.cells.windows(2) {
             assert!(w[1].deviations >= w[0].deviations);
         }
-        #[cfg(not(feature = "std"))]
-        use alloc::collections::BTreeSet;
-        #[cfg(feature = "std")]
         use std::collections::BTreeSet;
         let mut seen = BTreeSet::new();
         for c in &p.cells {
