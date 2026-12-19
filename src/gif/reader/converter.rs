@@ -1,93 +1,5 @@
 use core::{iter, mem};
 
-#[cfg(feature = "std")]
-use super::decoder::{DecodingError, OutputBuffer};
-#[cfg(feature = "std")]
-use crate::gif::common::Frame;
-
-#[cfg(feature = "std")]
-type FillBufferCallback<'a> =
-    &'a mut dyn FnMut(&mut OutputBuffer<'_>) -> Result<usize, DecodingError>;
-
-#[cfg(feature = "std")]
-#[inline(never)]
-fn fill_buffer(
-    mut buf: &mut [u8],
-    data_callback: FillBufferCallback<'_>,
-) -> Result<usize, DecodingError> {
-    let original_len = buf.len();
-    loop {
-        match data_callback(&mut OutputBuffer::Slice(buf)) {
-            Ok(0) | Err(DecodingError::UnexpectedEof) => return Ok(original_len - buf.len()),
-            Ok(bytes_decoded) => {
-                buf = &mut buf[bytes_decoded..];
-                if buf.is_empty() {
-                    return Ok(original_len);
-                }
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-/// Reads palette indices into display row order.
-#[cfg(feature = "std")]
-pub(crate) fn read_into_buffer(
-    frame: &Frame<'_>,
-    buf: &mut [u8],
-    data_callback: FillBufferCallback<'_>,
-) -> Result<(), DecodingError> {
-    if frame.interlaced {
-        let width = usize::from(frame.width);
-        let mut row_iter = InterlaceIterator {
-            len: frame.height,
-            next: 0,
-            pass: Pass(0),
-        };
-        let mut truncated = false;
-        for (row, pass) in &mut row_iter {
-            // this can't overflow 32-bit, because row never equals (maximum) height
-            let start = row * width;
-            // Handle a too-small buffer and 32-bit usize overflow without panicking
-            let line = buf
-                .get_mut(start..)
-                .and_then(|b| b.get_mut(..width))
-                .ok_or_else(|| DecodingError::format("buffer too small"))?;
-            let filled = if truncated {
-                0
-            } else {
-                fill_buffer(line, data_callback)?
-            };
-            if filled < line.len() {
-                truncated = true;
-                match pass.0 {
-                    0 => line[filled..].fill(0),
-                    1 => buf.copy_within((row - 4) * width..(row - 4) * width + width, start),
-                    2 => buf.copy_within((row - 2) * width..(row - 2) * width + width, start),
-                    3 => buf.copy_within((row - 1) * width..(row - 1) * width + width, start),
-                    _ => unreachable!(),
-                };
-            }
-        }
-        if truncated {
-            return Err(DecodingError::Truncated);
-        }
-    } else {
-        let buf = usize::from(frame.width)
-            .checked_mul(usize::from(frame.height))
-            .and_then(|buffer_size| buf.get_mut(..buffer_size))
-            .ok_or_else(|| DecodingError::format("buffer too small"))?;
-        let filled = fill_buffer(buf, data_callback)?;
-        if filled < buf.len() {
-            // Once MSRV is >= 1.95:
-            // core::hint::cold_path();
-            buf[filled..].fill(0);
-            return Err(DecodingError::Truncated);
-        }
-    };
-    Ok(())
-}
-
 /// Represents one of the four GIF interlace passes.
 ///
 /// GIF interlacing works in four passes:
@@ -96,12 +8,22 @@ pub(crate) fn read_into_buffer(
 /// - Pass 2: every 4th row, starting from row 2
 /// - Pass 3: every 2nd row, starting from row 1
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Pass(pub usize);
+pub(crate) struct Pass(pub usize);
 
-struct InterlaceIterator {
+pub(crate) struct InterlaceIterator {
     len: u16,
     next: usize,
     pass: Pass,
+}
+
+impl InterlaceIterator {
+    pub(crate) fn new(height: u16) -> Self {
+        Self {
+            len: height,
+            next: 0,
+            pass: Pass(0),
+        }
+    }
 }
 
 impl iter::Iterator for InterlaceIterator {

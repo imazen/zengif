@@ -390,9 +390,12 @@ For WASM or embedded, disable the default `std` feature:
 zengif = { version = "0.8", default-features = false }
 ```
 
-You get core types (`Rgba`, `Limits`, `GifError`, etc.) but not the codec (decode/encode need
-`std::io`). Useful when you need to share types between WASM and native code. The core types
-are verified to compile for `wasm32-unknown-unknown`.
+The alloc-only build supports `decode_gif` from a slice and `IncrementalDecoder`
+for feeding bytes and borrowing composed zenpixels frames as they arrive. The
+zencodec adapters use the same decoder. For encoding, supply a frame palette
+or configure a global palette, and drain the encoder's pending bytes or collect
+them at `finish`. The `std` feature enables reader and writer adapters. The
+optional quantizer backends also enable `std`.
 
 <!-- crates.io:skip-start -->
 ## Benchmarks

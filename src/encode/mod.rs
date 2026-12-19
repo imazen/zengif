@@ -33,6 +33,8 @@
 //! **Note**: Temporal dithering (spreading error across frames) is not yet
 //! implemented. This is an advanced feature that would require explicit opt-in.
 
+use alloc::vec::Vec;
+
 #[cfg(any(
     feature = "zenquant",
     feature = "quantette",
@@ -40,7 +42,7 @@
     feature = "quantizr",
     feature = "color_quant"
 ))]
-use std::borrow::Cow;
+use alloc::borrow::Cow;
 
 use enough::Stop;
 use whereat::at;
@@ -75,9 +77,9 @@ mod request;
 // Re-exports
 pub use config::EncoderConfig;
 pub use encoder::Encoder;
-pub(crate) use fingerprint::{
-    normalized_float_bits, quantizer_uses_dithering, resolved_fingerprint,
-};
+#[cfg(feature = "std")]
+pub(crate) use fingerprint::resolved_fingerprint;
+pub(crate) use fingerprint::{normalized_float_bits, quantizer_uses_dithering};
 #[cfg(feature = "__expert")]
 pub use internal_params::InternalParams;
 pub use palette::PaletteStrategy;

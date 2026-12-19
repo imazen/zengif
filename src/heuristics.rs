@@ -194,7 +194,6 @@ impl QuantizerType {
     /// imagequant, quantizr, color_quant). `zenquant` and `quantette` are
     /// k-means perceptual backends with imagequant-class cost, so they map to
     /// [`Self::Imagequant`] for estimation purposes.
-    #[cfg(feature = "std")]
     pub(crate) fn from_backend(backend: crate::quantize::QuantizerBackend) -> Self {
         use crate::quantize::QuantizerBackend;
         match backend {
@@ -207,7 +206,6 @@ impl QuantizerType {
     }
 
     /// Resolve the resource profile using the same backend choice as the encoder.
-    #[cfg(feature = "std")]
     pub(crate) fn from_encoder_config(config: &crate::encode::EncoderConfig) -> Self {
         config
             .resolve_quantizer_backend()

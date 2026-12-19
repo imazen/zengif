@@ -22,37 +22,29 @@ include = [
 # Structural inspection; normal metadata and decode do not need it.
 inventory = ["std"]
 default = ["std", "zenquant"]
-# std feature - enables std::error::Error impl and std I/O traits
-# Disable for no_std+alloc environments (e.g., WASM)
-# zencodec/std: lets `ErrorCategory::Io`'s `CodecIoKind` carry the real
-# `std::io::ErrorKind` (via `CodecIoKind::from`) instead of only the opaque
-# no_std-safe form — used by `GifError`'s `CategorizedError` impl below.
-std = ["weezl/std", "enough/std", "whereat/std", "zencodec/std", "dep:linear-srgb", "dep:garb", "dep:zenmeta"]
-# zencodec is now a REQUIRED, always-on dependency (no cargo feature). The
-# std-only codec glue (GifEncoderConfig/GifDecoderConfig + the CategorizedError /
-# SourceEncodingDetails impls) is gated on the existing `std` feature — which the
-# removed `zencodec` feature already implied — so no_std/wasm builds are unaffected.
+# I/O adapters and native error kinds. The byte-oriented and zencodec APIs
+# build with alloc alone.
+std = ["weezl/std", "enough/std", "whereat/std", "zencodec/std", "linear-srgb/std", "garb/std"]
 # zennode = ["dep:zennode"]
 # Expert-only cross-codec uniformity knobs. Pure visibility gate (no deps):
 # exposes `InternalParams` + `EncoderConfig::with_internal_params`, mirroring
 # `zenjpeg`'s `__expert` feature so a single picker model can drive every zen
 # codec with one Option-bundle shape. No new tunables — the fields route
-# through existing public builder setters. Requires `std` (the encoder is
-# std-only).
+# through existing public builder setters for quantizer builds.
 __expert = ["std"]
 
 # Color quantization backends (choose one or more)
 # zenquant: Best perceptual quality (butteraugli/SSIMULACRA2), AGPL-3.0-or-later
-zenquant = ["dep:zenquant"]
+zenquant = ["std", "dep:zenquant"]
 # quantette: Oklab k-means, high quality, fast, MIT/Apache-2.0
-quantette = ["dep:quantette"]
+quantette = ["std", "dep:quantette"]
 # quantizr: Fast, MIT licensed
-quantizr = ["dep:quantizr"]
+quantizr = ["std", "dep:quantizr"]
 # imagequant: Good compression (smallest files), GPL-3.0-or-later licensed
 # Note: GPL requires source disclosure. Commercial license: https://pngquant.org
-imagequant = ["dep:imagequant"]
+imagequant = ["std", "dep:imagequant"]
 # color_quant: Fastest encoder, MIT licensed (good for high-throughput)
-color_quant = ["dep:color_quant"]
+color_quant = ["std", "dep:color_quant"]
 # RGB/imgref ecosystem interop
 imgref-interop = ["imgref"]
 
@@ -72,15 +64,15 @@ bytemuck = { version = "1.25.2", features = ["derive", "extern_crate_alloc"] }
 # Derive Error/Display for error types (no_std compatible)
 thiserror = { version = "2.0.21", default-features = false }
 
-# Shared codec traits (required, always-on; std-only glue gated on `std`)
+# Shared codec traits and metadata (also used in alloc-only builds).
 zencodec = { version = ">=0.2.0, <0.3.0", default-features = false }
-zenmeta = { version = "0.1", default-features = false, optional = true }
+zenmeta = { version = "0.1", default-features = false }
 
 # Node definitions (optional)
 # zennode = { path = "../zennode/zennode", optional = true, default-features = false, features = ["derive"] }
 zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
-linear-srgb = { version = "0.7.1", optional = true }
-garb = { version = "0.3.0", default-features = false, optional = true }
+linear-srgb = { version = "0.7.1", default-features = false, features = ["avx512"] }
+garb = { version = "0.3.0", default-features = false }
 
 # Color quantization backends (optional)
 imagequant = { version = "4.4.1", optional = true }

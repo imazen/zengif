@@ -1,6 +1,8 @@
 //! Negotiation for the GIF encoder's native configuration.
 
-use std::borrow::Cow;
+use alloc::borrow::Cow;
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec::Vec};
 
 use zencodec::encode::{
     ConflictPolicy, ConflictResolution, CustomCodecParams, CustomParamsError, DecodeComplexity,
@@ -11,7 +13,9 @@ use zencodec::encode::{
 use zencodec::estimate::ImageCharacteristics;
 
 use super::GifEncoderConfig;
-use crate::encode::{normalized_float_bits, quantizer_uses_dithering, resolved_fingerprint};
+#[cfg(feature = "std")]
+use crate::encode::resolved_fingerprint;
+use crate::encode::{normalized_float_bits, quantizer_uses_dithering};
 use crate::quantize::ZENQUANT_DEFAULT_SAMPLE_CAP;
 use crate::{EncoderConfig, QuantizerBackend};
 use zencodec::ImageFormat;
@@ -579,15 +583,20 @@ impl GifEncoderConfig {
         let backend = self.backend()?;
         let cap = self.resolved_sample_cap(Some(image))?;
         let custom = self.resolved_custom(backend, cap);
-        let fingerprint = resolved_fingerprint(&self.settings_with_sample_cap(cap), backend);
         let option = DECODE_OPTIONS[0];
         let mut point = OperatingPoint::new(option.tier())
-            .with_resolved_fingerprint(fingerprint)
             .with_decode_cost(option.decode_cost().expect("GIF LZW has a cost score"))
             // Relative to balanced effort with the same native settings.
             // Sampling changes palette training, with no modeled rate direction.
             .with_relative_file_size(1.0)
             .with_resolved_custom(custom);
+        #[cfg(feature = "std")]
+        {
+            point = point.with_resolved_fingerprint(resolved_fingerprint(
+                &self.settings_with_sample_cap(cap),
+                backend,
+            ));
+        }
         if let Some(request) = self.decode_complexity {
             point = point.with_requested_decode_complexity(request);
         }

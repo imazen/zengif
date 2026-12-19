@@ -1,9 +1,16 @@
 //! Encode request builder.
 
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
+
 use super::{Encoder, EncoderConfig};
-use crate::{GifError, Limits, Result, types::FrameInput};
+#[cfg(feature = "std")]
+use crate::GifError;
+use crate::{Limits, Result, types::FrameInput};
 use enough::{Stop, Unstoppable};
+#[cfg(feature = "std")]
 use std::io::Write;
+#[cfg(feature = "std")]
 use whereat::at;
 
 // Default instances for EncodeRequest::new()

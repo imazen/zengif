@@ -17,18 +17,27 @@
 //! ### Decoding
 //!
 //! ```rust,no_run
-//! use zengif::{Decoder, Limits, Unstoppable};
+//! use zengif::{DecodeEvent, IncrementalDecoder, Limits, Unstoppable};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let data = std::fs::read("animation.gif")?;
-//! let reader = std::io::Cursor::new(&data);
-//! let limits = Limits::default();
-//!
-//! let mut decoder = Decoder::new(reader, limits, &Unstoppable)?;
-//!
-//! while let Some(frame) = decoder.next_frame()? {
-//!     // frame.pixels is composited RGBA
-//!     // frame.delay is in centiseconds
+//! let mut decoder = IncrementalDecoder::new(Limits::default(), &Unstoppable);
+//! let mut remaining = data.as_slice();
+//! loop {
+//!     let (used, event) = decoder.push(remaining)?;
+//!     remaining = &remaining[used..];
+//!     match event {
+//!         DecodeEvent::Frame { delay, .. } => {
+//!             let frame = decoder.frame().expect("frame event provides pixels");
+//!             println!("{}×{} for {} centiseconds", frame.width(), frame.height(), delay);
+//!         }
+//!         DecodeEvent::NeedInput => {
+//!             decoder.finish()?;
+//!             break;
+//!         }
+//!         DecodeEvent::Done => break,
+//!         _ => {}
+//!     }
 //! }
 //!
 //! // Access memory stats after decoding
@@ -40,7 +49,9 @@
 //! ### Encoding
 //!
 //! ```rust,no_run
-//! use zengif::{EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Rgba, Unstoppable};
+//! use zengif::{
+//!     EncodeRequest, EncoderConfig, FrameInput, Limits, Palette, Repeat, Rgba, Unstoppable,
+//! };
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let config = EncoderConfig::new().repeat(Repeat::Infinite);
@@ -52,7 +63,8 @@
 //!     .build()?;
 //!
 //! let pixels: Vec<Rgba> = vec![Rgba::rgb(255, 0, 0); 100 * 100];
-//! encoder.add_frame(FrameInput::new(100, 100, 10, pixels))?;
+//! let palette = Palette::from_rgb_bytes(&[255, 0, 0, 0, 0, 0]);
+//! encoder.add_frame(FrameInput::with_palette(100, 100, 10, pixels, palette))?;
 //!
 //! let output: Vec<u8> = encoder.finish()?;
 //! std::fs::write("output.gif", &output)?;
@@ -62,30 +74,8 @@
 //!
 //! ## Memory Tracking
 //!
-//! The decoder tracks buffer allocations internally. Access stats via `decoder.stats()`:
-//!
-//! ```rust,no_run
-//! use zengif::{Decoder, Limits, Unstoppable};
-//!
-//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let data = std::fs::read("animation.gif")?;
-//! let reader = std::io::Cursor::new(&data);
-//! let mut decoder = Decoder::new(reader, Limits::default(), &Unstoppable)?;
-//!
-//! while let Some(frame) = decoder.next_frame()? {
-//!     // Check memory usage during decode
-//!     if decoder.stats().peak() > 100_000_000 {
-//!         break; // Stop if using too much memory
-//!     }
-//! }
-//!
-//! println!("Peak buffer usage: {} bytes", decoder.stats().peak());
-//! # Ok(())
-//! # }
-//! ```
-//!
-//! Note: Stats tracks zengif's own allocations (canvas, pixel buffers), not allocations
-//! made internally by the gif crate or quantizers.
+//! Read tracked buffer usage via [`IncrementalDecoder::stats`] and bound it
+//! with [`Limits::max_memory`].
 //!
 //! ## Cancellation
 //!
@@ -93,7 +83,7 @@
 //!
 //! ```rust,no_run
 //! use almost_enough::Stopper;
-//! use zengif::{Decoder, Limits};
+//! use zengif::{IncrementalDecoder, Limits};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let stop = Stopper::new();
@@ -102,23 +92,20 @@
 //! // In another thread:
 //! // stop_clone.cancel();
 //!
-//! let data = std::fs::read("animation.gif")?;
-//! let reader = std::io::Cursor::new(&data);
-//! // Pass &stop — references are Copy and implement Stop
-//! let mut decoder = Decoder::new(reader, Limits::default(), &stop)?;
-//! // Decoder will return GifError::Cancelled if stop is triggered
+//! let mut decoder = IncrementalDecoder::new(Limits::default(), &stop);
+//! let _ = decoder.push(b"GIF89a")?;
 //! # Ok(())
 //! # }
 //! ```
 //!
 //! ## Feature Flags
 //!
-//! - **`std`** (default): Enables `std::error::Error` impl and std I/O
+//! - **`std`** (default): Enables `std::io` adapters including the `Decoder` reader
 //! - **`imgref-interop`**: Interop with the `imgref` crate
 //!
 //! ### Color Quantization Backends
 //!
-//! Choose one or more quantization backends for encoding:
+//! With `std`, choose one or more quantization backends for encoding:
 //!
 //! | Feature | Quality | Speed | File Size | License | Use Case |
 //! |---------|---------|-------|-----------|---------|----------|
@@ -161,34 +148,29 @@ whereat::define_at_crate_info!();
 
 // Internal modules
 mod alloc_util;
-#[cfg(feature = "std")]
 mod decode;
 /// GIF source analysis and re-encoding recommendations.
 pub mod detect;
 mod disposal;
-#[cfg(feature = "std")]
 mod encode;
 mod error;
 mod gif;
-#[cfg(feature = "std")]
 pub mod heuristics;
 mod limits;
-#[cfg(feature = "std")]
 mod quantize;
 mod screen;
 #[doc(hidden)]
 pub use screen::__bench_expand;
 mod stats;
-#[cfg(feature = "std")]
 mod stop;
 mod types;
 
 // Public API
+pub use decode::{DecodeEvent, IncrementalDecoder, decode_gif};
 #[cfg(feature = "std")]
-pub use decode::{Decoder, FrameIterator, decode_gif};
+pub use decode::{Decoder, FrameIterator};
 #[cfg(all(feature = "std", feature = "__expert"))]
 pub use encode::InternalParams;
-#[cfg(feature = "std")]
 pub use encode::{EncodeRequest, Encoder, EncoderConfig, PaletteStrategy, encode_gif};
 #[cfg(all(
     feature = "std",
@@ -224,7 +206,6 @@ pub use quantize::Quantizer;
 pub use quantize::QuantizrQuantizer;
 #[cfg(all(feature = "std", feature = "zenquant"))]
 pub use quantize::ZenquantQuantizer;
-#[cfg(feature = "std")]
 pub use quantize::{QuantizeConfig, QuantizedFrame, QuantizerBackend, QuantizerTrait};
 pub use screen::{Screen, ScreenBuilder};
 pub use stats::{
@@ -237,7 +218,6 @@ pub use types::{
 // #[cfg(feature = "zennode")]
 // pub mod zennode_defs;
 
-#[cfg(feature = "std")]
 mod codec;
 #[cfg(feature = "inventory")]
 mod inventory;
@@ -253,7 +233,6 @@ mod inventory;
     feature = "color_quant"
 ))]
 pub mod sweep;
-#[cfg(feature = "std")]
 pub use codec::{
     GifAnimationFrameDecoder, GifAnimationFrameEncoder, GifCustomParams, GifDecodeJob, GifDecoder,
     GifDecoderConfig, GifEncodeJob, GifEncoder, GifEncoderConfig,

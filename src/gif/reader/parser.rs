@@ -1,56 +1,13 @@
 use super::{
     DecodeOptions, Decoded, DecodingError, MemoryLimit, OutputBuffer, PLTE_CHANNELS,
-    StreamingDecoder, converter::read_into_buffer,
+    StreamingDecoder,
 };
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use core::mem;
-use std::io;
-use std::io::prelude::*;
 
-use crate::gif::common::{Block, Frame};
+use crate::gif::common::Frame;
 use crate::gif::{AnyExtension, Extension, Repeat};
 
-struct ReadDecoder<R: Read> {
-    reader: io::BufReader<R>,
-    decoder: StreamingDecoder,
-    at_eof: bool,
-}
-
-impl<R: Read> ReadDecoder<R> {
-    #[inline(never)]
-    fn decode_next(
-        &mut self,
-        write_into: &mut OutputBuffer<'_>,
-    ) -> Result<Option<Decoded>, DecodingError> {
-        while !self.at_eof {
-            let (consumed, result) = {
-                let buf = self.reader.fill_buf()?;
-                if buf.is_empty() {
-                    return Err(DecodingError::UnexpectedEof);
-                }
-
-                self.decoder.update(buf, write_into)?
-            };
-            self.reader.consume(consumed);
-            match result {
-                Decoded::Nothing => (),
-                Decoded::BlockStart(Block::Trailer) => {
-                    self.at_eof = true;
-                }
-                result => return Ok(Some(result)),
-            }
-        }
-        Ok(None)
-    }
-
-    fn decode_next_bytes(&mut self, out: &mut OutputBuffer<'_>) -> Result<usize, DecodingError> {
-        match self.decode_next(out)? {
-            Some(Decoded::PixelBytes(len)) => Ok(len.get()),
-            Some(Decoded::DataEnd) => Ok(0),
-            _ => Err(DecodingError::format("unexpected data")),
-        }
-    }
-}
 /// Headers for supported extensions.
 const EXT_NAME_XMP: &[u8] = b"XMP DataXMP";
 const EXT_NAME_ICC: &[u8] = b"ICCRGBG1012";
@@ -67,11 +24,10 @@ enum AppExtensionState {
     Skip,
 }
 
-#[allow(dead_code)]
-/// GIF decoder. Create [`DecodeOptions`] to get started, and call [`DecodeOptions::read_info`].
-pub struct Decoder<R: Read> {
-    decoder: ReadDecoder<R>,
+pub(crate) struct Parser {
+    decoder: StreamingDecoder,
     global_palette: Option<Vec<u8>>,
+    in_header: bool,
     memory_limit: MemoryLimit,
     bg_color: Option<u8>,
     repeat: Repeat,
@@ -80,7 +36,6 @@ pub struct Decoder<R: Read> {
     comments: Vec<alloc::string::String>,
     comment_storage: u64,
     comment_limit: Option<u64>,
-    current_frame: Frame<'static>,
     app_extension_state: AppExtensionState,
     /// XMP metadata bytes.
     xmp_metadata: Option<Vec<u8>>,
@@ -88,21 +43,11 @@ pub struct Decoder<R: Read> {
     icc_profile: Option<Vec<u8>>,
 }
 
-impl<R> Decoder<R>
-where
-    R: Read,
-{
-    pub(super) fn with_no_init(
-        reader: R,
-        decoder: StreamingDecoder,
-        options: DecodeOptions,
-    ) -> Self {
+impl Parser {
+    pub(crate) fn new(options: DecodeOptions) -> Self {
         Self {
-            decoder: ReadDecoder {
-                reader: io::BufReader::new(reader),
-                decoder,
-                at_eof: false,
-            },
+            decoder: StreamingDecoder::with_options(&options),
+            in_header: true,
             bg_color: None,
             global_palette: None,
             memory_limit: options.memory_limit.clone(),
@@ -112,58 +57,72 @@ where
             comments: Vec::new(),
             comment_storage: 0,
             comment_limit: options.comment_limit,
-            current_frame: Frame::default(),
             app_extension_state: AppExtensionState::None,
             xmp_metadata: None,
             icc_profile: None,
         }
     }
 
-    pub(super) fn init(mut self) -> Result<Self, DecodingError> {
+    pub(crate) fn update(
+        &mut self,
+        input: &[u8],
+        out: &mut OutputBuffer<'_>,
+    ) -> Result<(usize, Decoded), DecodingError> {
         const APP_EXTENSION: AnyExtension = AnyExtension(Extension::Application as u8);
-        loop {
-            match self.decoder.decode_next(&mut OutputBuffer::None)? {
-                Some(Decoded::BackgroundColor(bg_color)) => {
-                    self.bg_color = Some(bg_color);
-                }
-                Some(Decoded::GlobalPalette(palette)) => {
-                    self.global_palette = (!palette.is_empty()).then(|| palette.into_vec());
-                }
-                Some(Decoded::SubBlock {
-                    ext: APP_EXTENSION,
-                    is_last,
-                }) => {
-                    self.read_application_extension(is_last)?;
-                }
-                Some(Decoded::SubBlock {
-                    ext: COMMENT_EXTENSION,
-                    is_last,
-                }) => {
-                    self.read_comment(is_last)?;
-                }
-                Some(Decoded::HeaderEnd) => break,
-                Some(_) => {
-                    // There will be extra events when parsing application extension
-                    continue;
-                }
-                None => {
-                    return Err(DecodingError::format(
-                        "file does not contain any image data",
-                    ));
+        let (consumed, event) = self.decoder.update(input, out)?;
+        match event {
+            Decoded::BackgroundColor(color) => self.bg_color = Some(color),
+            Decoded::GlobalPalette(palette) => {
+                self.global_palette = (!palette.is_empty()).then(|| palette.into_vec());
+                return Ok((consumed, Decoded::Nothing));
+            }
+            Decoded::SubBlock {
+                ext: APP_EXTENSION,
+                is_last,
+            } if self.in_header => {
+                self.read_application_extension(is_last)?;
+            }
+            Decoded::SubBlock {
+                ext: COMMENT_EXTENSION,
+                is_last,
+            } => self.read_comment(is_last)?,
+            Decoded::HeaderEnd => {
+                self.in_header = false;
+                if let Some(palette) = self.global_palette.as_deref()
+                    && usize::from(self.bg_color.unwrap_or(0)) >= palette.len() / PLTE_CHANNELS
+                {
+                    self.bg_color = None;
                 }
             }
+            _ => {}
         }
-        // If the background color is invalid, ignore it
-        if let Some(palette) = self.global_palette.as_deref()
-            && self.bg_color.unwrap_or(0) as usize >= palette.len() / PLTE_CHANNELS
-        {
-            self.bg_color = None;
+        Ok((consumed, event))
+    }
+
+    pub(crate) fn take_frame(&mut self) -> Result<Frame<'static>, DecodingError> {
+        let frame = self.decoder.current_frame_mut().take();
+        if frame.palette.is_none() && self.global_palette.is_none() {
+            return Err(DecodingError::format(
+                "no color table available for current frame",
+            ));
         }
-        Ok(self)
+        Ok(frame)
+    }
+
+    pub(crate) fn global_palette(&self) -> Option<&[u8]> {
+        self.global_palette.as_deref()
+    }
+
+    pub(crate) fn bg_color(&self) -> Option<u8> {
+        self.bg_color
+    }
+
+    pub(crate) fn repeat(&self) -> Repeat {
+        self.repeat
     }
 
     fn read_application_extension(&mut self, is_last: bool) -> Result<(), DecodingError> {
-        let data = self.decoder.decoder.last_ext_sub_block();
+        let data = self.decoder.last_ext_sub_block();
         match self.app_extension_state {
             AppExtensionState::None => {
                 // GIF spec requires len == 11
@@ -246,8 +205,7 @@ where
     }
 
     fn read_comment(&mut self, is_last: bool) -> Result<(), DecodingError> {
-        use alloc::string::String;
-        let payload = self.decoder.decoder.last_ext_sub_block();
+        let payload = self.decoder.last_ext_sub_block();
         let slot = core::mem::size_of::<String>();
         let bytes = self.pending_comment.len().saturating_add(payload.len());
         Self::check_comment_storage(
@@ -309,78 +267,10 @@ where
         self.comment_limit = limit;
     }
 
-    pub(crate) fn take_comments(&mut self) -> (Vec<alloc::string::String>, u64) {
+    pub(crate) fn take_comments(&mut self) -> (Vec<String>, u64) {
         (
             mem::take(&mut self.comments),
             mem::take(&mut self.comment_storage),
         )
-    }
-
-    /// Returns the next frame info
-    pub fn next_frame_info(&mut self) -> Result<Option<&Frame<'static>>, DecodingError> {
-        loop {
-            match self.decoder.decode_next(&mut OutputBuffer::None)? {
-                Some(Decoded::FrameMetadata) => {
-                    self.current_frame = self.decoder.decoder.current_frame_mut().take();
-                    if self.current_frame.palette.is_none() && self.global_palette().is_none() {
-                        return Err(DecodingError::format(
-                            "no color table available for current frame",
-                        ));
-                    }
-                    break;
-                }
-                Some(Decoded::SubBlock {
-                    ext: COMMENT_EXTENSION,
-                    is_last,
-                }) => {
-                    self.read_comment(is_last)?;
-                }
-                Some(_) => (),
-                None => return Ok(None),
-            }
-        }
-        Ok(Some(&self.current_frame))
-    }
-
-    /// Reads the data of the current frame into a pre-allocated buffer.
-    ///
-    /// `Self::next_frame_info` needs to be called beforehand.
-    /// The buffer must hold one byte per frame pixel.
-    /// Deinterlaces the result.
-    pub fn read_into_buffer(&mut self, buf: &mut [u8]) -> Result<(), DecodingError> {
-        read_into_buffer(&self.current_frame, buf, &mut |out| {
-            self.decoder.decode_next_bytes(out)
-        })
-    }
-
-    /// The global color palette
-    pub fn global_palette(&self) -> Option<&[u8]> {
-        self.global_palette.as_deref()
-    }
-
-    /// Width of the image
-    #[inline]
-    pub fn width(&self) -> u16 {
-        self.decoder.decoder.width()
-    }
-
-    /// Height of the image
-    #[inline]
-    pub fn height(&self) -> u16 {
-        self.decoder.decoder.height()
-    }
-
-    /// Index of the background color in the global palette
-    ///
-    /// In practice this is not used, and the background is
-    /// always transparent
-    pub fn bg_color(&self) -> Option<usize> {
-        self.bg_color.map(|v| v as usize)
-    }
-
-    /// Number of loop repetitions
-    #[inline]
-    pub fn repeat(&self) -> Repeat {
-        self.repeat
     }
 }

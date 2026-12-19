@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Decode GIFs from borrowed bytes and encode palette-based animations with
+  `no_std + alloc`. Incremental decoding yields native zenpixels frames as
+  their data arrives and shares its parser with the `std::io::Read` adapter.
+
 ### Fixed
 
 - Decode valid small interlaced GIFs that previously failed with `image truncated`.

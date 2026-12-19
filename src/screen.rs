@@ -6,9 +6,6 @@
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 
-#[cfg(feature = "std")]
-use crate::gif;
-
 use whereat::at;
 
 use crate::disposal::Disposal;
@@ -242,12 +239,10 @@ impl Screen {
         })
     }
 
-    #[cfg(feature = "std")]
     pub(crate) fn canvas_view(&self) -> zenpixels::PixelView<'_> {
         self.canvas.as_ref().expect("canvas is present").as_view()
     }
 
-    #[cfg(feature = "std")]
     pub(crate) fn copy_canvas(&self) -> Result<zenpixels::PixelBuf> {
         self.canvas
             .as_ref()
@@ -412,7 +407,17 @@ impl Screen {
     ) -> Result<ComposedFrame> {
         // Process frame in place (does all the compositing work)
         let (index, delay) = self.process_frame_in_place(frame, stats, limits)?;
+        self.copy_composed(index, delay, frame.palette.as_ref(), stats, limits)
+    }
 
+    pub(crate) fn copy_composed(
+        &self,
+        index: usize,
+        delay: u16,
+        palette: Option<&Palette>,
+        stats: &Stats,
+        limits: &Limits,
+    ) -> Result<ComposedFrame> {
         // Create the composed frame (copy of current canvas). Sized from the
         // canvas (bounded by the validated screen dims, scales per frame) →
         // default fallible; an explicit `Infallible` reserves directly.
@@ -433,11 +438,7 @@ impl Screen {
         composed_pixels.extend_from_slice(self.pixels());
 
         // Get effective palette (local if present, else global)
-        let effective_palette = frame
-            .palette
-            .as_ref()
-            .or(self.global_palette.as_ref())
-            .cloned();
+        let effective_palette = palette.or(self.global_palette.as_ref()).cloned();
 
         let composed = ComposedFrame {
             index,
@@ -487,29 +488,32 @@ impl Screen {
     ) -> Result<ComposedFrame> {
         // Process frame in place (does all the compositing work)
         let (index, delay) = self.process_frame_in_place(frame, stats, limits)?;
+        Ok(self.take_composed(index, delay, frame.palette.as_ref(), stats))
+    }
 
+    pub(crate) fn take_composed(
+        &mut self,
+        index: usize,
+        delay: u16,
+        palette: Option<&Palette>,
+        stats: &Stats,
+    ) -> ComposedFrame {
         let composed_pixels = self
             .take_canvas(stats)
             .into_vec_zero_copy::<Rgba>()
             .unwrap_or_else(|_| unreachable!("canvas owns its original packed RGBA allocation"));
 
         // Get effective palette (local if present, else global)
-        let effective_palette = frame
-            .palette
-            .as_ref()
-            .or(self.global_palette.as_ref())
-            .cloned();
+        let effective_palette = palette.or(self.global_palette.as_ref()).cloned();
 
-        let composed = ComposedFrame {
+        ComposedFrame {
             index,
             width: self.width,
             height: self.height,
             delay,
             pixels: composed_pixels,
             palette: effective_palette,
-        };
-
-        Ok(composed)
+        }
     }
 
     /// Clip frame bounds to canvas.
@@ -582,19 +586,6 @@ pub struct ScreenBuilder {
 }
 
 impl ScreenBuilder {
-    /// Create a new screen builder from a gif decoder.
-    #[cfg(feature = "std")]
-    pub(crate) fn from_decoder<R: std::io::Read>(decoder: &gif::Decoder<R>) -> Self {
-        let global_palette = decoder.global_palette().map(Palette::from_rgb_bytes);
-
-        Self {
-            width: decoder.width(),
-            height: decoder.height(),
-            global_palette,
-            background_index: decoder.bg_color().map(|c| c as u8),
-        }
-    }
-
     /// Create a new screen builder with explicit dimensions.
     pub fn new(width: u16, height: u16) -> Self {
         Self {
