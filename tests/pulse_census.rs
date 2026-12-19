@@ -136,7 +136,7 @@ fn decode_poll_census() {
     census(&[
         ("probe", true, &|t| job(t).probe(&data).map(drop)),
         ("probe_full", true, &|t| job(t).probe_full(&data).map(drop)),
-        ("output_info", false, &|t| {
+        ("output_info", true, &|t| {
             job(t).output_info(&data).map(drop)
         }),
         ("decode", true, &|t| {
@@ -176,6 +176,24 @@ fn decode_poll_census() {
         #[cfg(feature = "inventory")]
         ("inventory", true, &|t| job(t).inventory(&data).map(drop)),
     ]);
+}
+
+#[test]
+fn output_info_keeps_a_one_shot_timeout() {
+    let data = animation();
+    let stop = Polls {
+        seen: Arc::new(AtomicUsize::new(0)),
+        at: 0,
+    };
+    let error = GifDecoderConfig::new()
+        .job()
+        .with_pulse(SharedPulse::new(StopOnly::new(stop)))
+        .output_info(&data)
+        .unwrap_err();
+    assert_eq!(
+        error.error().category(),
+        ErrorCategory::Stopped(StopReason::TimedOut)
+    );
 }
 
 #[test]

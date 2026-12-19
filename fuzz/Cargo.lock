@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "zengif"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "bytemuck",
  "enough",
@@ -408,16 +408,18 @@ dependencies = [
 
 [[package]]
 name = "zenquant"
-version = "0.1.4"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84f60c9265b4f496e3009a6287a250f6aabc3f0eea97626e9395d46cde7aba3e"
+checksum = "1707c201ed38de603ea0a18729f0b8486f688542204948829ad146fc52b8840a"
 dependencies = [
  "archmage",
  "enough",
  "imgref",
  "linear-srgb",
+ "magemath",
  "magetypes",
  "num-traits",
  "rgb",
  "thiserror",
+ "whereat",
 ]

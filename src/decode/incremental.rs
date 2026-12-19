@@ -44,7 +44,7 @@ pub enum DecodeEvent {
         /// Delay in GIF centiseconds.
         delay: u16,
     },
-    /// All frames and metadata are available.
+    /// The GIF trailer was reached and metadata is complete.
     Done,
 }
 
@@ -156,8 +156,10 @@ impl<'a> IncrementalDecoder<'a> {
 
     /// Advance to the next event, returning how many input bytes were consumed.
     ///
-    /// Keep the unconsumed suffix for the next call. An empty input slice does
-    /// not mark EOF. After an error the decoder is terminal.
+    /// On `Header` or `Frame`, call again with the unconsumed suffix after
+    /// handling the event. On `NeedInput`, supply more bytes or call
+    /// [`Self::finish`] at EOF. On `Done`, the consumed length ends at the
+    /// GIF trailer. After an error the decoder is terminal.
     pub fn push(&mut self, bytes: &[u8]) -> Result<(usize, DecodeEvent)> {
         self.push_with_stop(bytes, None)
     }

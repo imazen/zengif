@@ -303,22 +303,27 @@ impl Palette {
     /// Uses squared Euclidean distance in RGB space. For transparent pixels,
     /// returns the transparent index if one exists in the palette.
     pub fn find_nearest(&self, color: Rgba) -> u8 {
-        if self.colors.is_empty() {
-            return 0;
-        }
+        self.nearest_with_transparency(color, self.find_transparent_index())
+    }
 
-        // For transparent pixels, find a transparent palette entry if available
+    fn nearest_with_transparency(&self, color: Rgba, transparent: Option<u8>) -> u8 {
         if color.a < 128
-            && let Some(idx) = self.find_transparent_index()
+            && let Some(index) = transparent
         {
-            return idx;
+            return index;
         }
 
-        // Find nearest by RGB distance
+        self.nearest_opaque(color, transparent.is_some())
+    }
+
+    fn nearest_opaque(&self, color: Rgba, skip_clear: bool) -> u8 {
         let mut best_idx = 0u8;
         let mut best_dist = u32::MAX;
 
         for (idx, pc) in self.colors.iter().enumerate() {
+            if skip_clear && pc.a < 128 {
+                continue;
+            }
             let dr = (color.r as i32 - pc.r as i32).unsigned_abs();
             let dg = (color.g as i32 - pc.g as i32).unsigned_abs();
             let db = (color.b as i32 - pc.b as i32).unsigned_abs();
@@ -348,12 +353,49 @@ impl Palette {
             .map(|(i, _)| i as u8)
     }
 
+    /// Map encoder pixels while refusing an alpha class the palette lacks.
+    pub(crate) fn map_gif_pixels(
+        &self,
+        pixels: &[Rgba],
+        transparent: Option<u8>,
+        stop: &dyn enough::Stop,
+    ) -> crate::Result<Option<Vec<u8>>> {
+        let has_opaque = self.colors.iter().any(|color| color.a >= 128);
+        let mut indexed = Vec::new();
+        indexed.try_reserve_exact(pixels.len()).map_err(|_| {
+            whereat::at!(crate::GifError::AllocationFailed {
+                requested: pixels.len() as u64
+            })
+        })?;
+        for chunk in pixels.chunks(8192) {
+            stop.check()
+                .map_err(|reason| whereat::at!(crate::GifError::Cancelled(reason)))?;
+            for &pixel in chunk {
+                let index = if pixel.a < 128 {
+                    let Some(index) = transparent else {
+                        return Ok(None);
+                    };
+                    index
+                } else if has_opaque {
+                    self.nearest_opaque(pixel, transparent.is_some())
+                } else {
+                    return Ok(None);
+                };
+                indexed.push(index);
+            }
+        }
+        Ok(Some(indexed))
+    }
+
     /// Map RGBA pixels to palette indices.
     ///
     /// Returns (indexed_pixels, transparent_index).
     pub fn map_pixels(&self, pixels: &[Rgba]) -> (Vec<u8>, Option<u8>) {
         let transparent_index = self.find_transparent_index();
-        let indexed: Vec<u8> = pixels.iter().map(|p| self.find_nearest(*p)).collect();
+        let indexed = pixels
+            .iter()
+            .map(|&pixel| self.nearest_with_transparency(pixel, transparent_index))
+            .collect();
         (indexed, transparent_index)
     }
 }

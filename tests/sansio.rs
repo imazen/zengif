@@ -89,7 +89,9 @@ fn native_byte_chunks_preserve_all_frames() {
 #[test]
 fn palette_animation_output_can_be_drained_without_std() {
     use zencodec::animation::FrameDuration;
-    use zencodec::encode::{AnimationFrameEncoder, EncodeJob, EncoderConfig};
+    use zencodec::encode::{
+        AnimationFrameEncoder, AnimationOutputTiming, EncodeJob, EncoderConfig,
+    };
     use zengif::{GifEncoderConfig, Limits, Rgba, Unstoppable};
     use zenpixels::{PixelFormat, PixelView};
 
@@ -100,7 +102,10 @@ fn palette_animation_output_can_be_drained_without_std() {
         .job()
         .animation_frame_encoder()
         .unwrap();
-    encoder.begin(1, 1, format, Some(2)).unwrap();
+    assert_eq!(
+        encoder.begin(1, 1, format, Some(2)).unwrap(),
+        AnimationOutputTiming::streaming(1)
+    );
     let duration = FrameDuration::new(7, 100).unwrap();
     let mut encoded = Vec::new();
     for color in colors {
@@ -124,6 +129,116 @@ fn palette_animation_output_can_be_drained_without_std() {
         assert_eq!(frame.pixels, [color]);
         assert_eq!(frame.delay, 7);
     }
+}
+
+#[test]
+fn supplied_palette_keeps_visible_black_separate_from_transparency() {
+    use zengif::{EncoderConfig, FrameInput, Limits, Rgba, Unstoppable};
+
+    let data = zengif::encode_gif(
+        vec![FrameInput::new(
+            2,
+            1,
+            1,
+            vec![Rgba::BLACK, Rgba::TRANSPARENT],
+        )],
+        2,
+        1,
+        EncoderConfig::new().global_palette(vec![Rgba::TRANSPARENT, Rgba::BLACK]),
+        Limits::default(),
+        &Unstoppable,
+    )
+    .unwrap();
+
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = options.read_info(data.as_slice()).unwrap();
+    let frame = decoder.read_next_frame().unwrap().unwrap();
+    assert!(frame.palette.is_none());
+    assert_eq!(frame.transparent, Some(0));
+    assert_eq!(&*frame.buffer, &[0, 0, 0, 255, 0, 0, 0, 0]);
+}
+
+#[test]
+fn explicit_frame_palette_rejects_incompatible_alpha() {
+    use zengif::{EncoderConfig, FrameInput, GifError, Limits, Palette, Rgba, Unstoppable};
+
+    for (pixel, color) in [
+        (Rgba::TRANSPARENT, Rgba::BLACK),
+        (Rgba::BLACK, Rgba::TRANSPARENT),
+    ] {
+        let frames = vec![FrameInput::with_palette(
+            1,
+            1,
+            1,
+            vec![pixel],
+            Palette::from_rgba(vec![color]),
+        )];
+        let error = zengif::encode_gif(
+            frames,
+            1,
+            1,
+            EncoderConfig::new(),
+            Limits::default(),
+            &Unstoppable,
+        )
+        .unwrap_err();
+        assert!(matches!(error.error(), GifError::QuantizationFailed { .. }));
+    }
+}
+
+#[cfg(feature = "zenquant")]
+#[test]
+fn metadata_global_palette_preserves_frame_transparency_on_reencode() {
+    use zengif::{Encoder, FrameInput, Limits, Rgba, Unstoppable};
+
+    let mut original = Vec::new();
+    {
+        let mut writer = gif::Encoder::new(&mut original, 2, 1, &[255, 0, 0, 0, 0, 0]).unwrap();
+        writer
+            .write_frame(&gif::Frame {
+                width: 2,
+                height: 1,
+                transparent: Some(1),
+                delay: 7,
+                buffer: std::borrow::Cow::Borrowed(&[0, 1]),
+                ..gif::Frame::default()
+            })
+            .unwrap();
+    }
+
+    let limits = Limits::default();
+    let (metadata, frames, _) =
+        zengif::decode_gif(&original, limits.clone(), &Unstoppable).unwrap();
+    assert!(
+        metadata
+            .global_palette
+            .as_ref()
+            .unwrap()
+            .find_transparent_index()
+            .is_none()
+    );
+    assert_eq!(frames[0].pixels, [Rgba::rgb(255, 0, 0), Rgba::TRANSPARENT]);
+
+    let mut encoder = Encoder::from_metadata(&metadata, &limits, &Unstoppable).unwrap();
+    for frame in frames {
+        encoder
+            .add_frame(FrameInput::new(
+                frame.width,
+                frame.height,
+                frame.delay,
+                frame.pixels,
+            ))
+            .unwrap();
+    }
+    let encoded = encoder.finish().unwrap();
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = options.read_info(encoded.as_slice()).unwrap();
+    let frame = decoder.read_next_frame().unwrap().unwrap();
+    assert!(frame.palette.is_some());
+    assert_eq!(frame.delay, 7);
+    assert_eq!(&*frame.buffer, &[255, 0, 0, 255, 0, 0, 0, 0]);
 }
 
 #[cfg(feature = "zenquant")]
