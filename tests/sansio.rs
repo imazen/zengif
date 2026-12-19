@@ -126,6 +126,53 @@ fn palette_animation_output_can_be_drained_without_std() {
     }
 }
 
+#[cfg(feature = "zenquant")]
+#[test]
+fn zenquant_generates_animation_palettes_from_rgba() {
+    use zencodec::animation::FrameDuration;
+    use zencodec::encode::{AnimationFrameEncoder, EncodeJob, EncoderConfig};
+    use zengif::{GifEncoderConfig, Quantizer};
+    use zenpixels::PixelView;
+
+    let format = &zenpixels::formats::RGBA8_SRGB;
+    let frames = [
+        [255, 0, 0, 255, 0, 255, 0, 255],
+        [0, 0, 255, 255, 255, 240, 0, 255],
+    ];
+    let duration = FrameDuration::new(7, 100).unwrap();
+    for shared in [false, true] {
+        let mut encoder = GifEncoderConfig::new()
+            .with_quantizer(Quantizer::zenquant_with_dithering(0.0))
+            .with_quality(100.0)
+            .with_shared_palette(shared)
+            .with_max_buffer_frames(1)
+            .with_palette_error_threshold(Some(0.5))
+            .with_transparency(false)
+            .job()
+            .animation_frame_encoder()
+            .unwrap();
+        encoder.begin(2, 1, format.clone(), Some(2)).unwrap();
+        for rgba in &frames {
+            let view = PixelView::from_bytes(rgba, 2, 1, format).unwrap();
+            encoder.push_frame_exact(view, duration, None).unwrap();
+        }
+        let output = encoder.finish(None).unwrap();
+
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoded = options.read_info(output.data()).unwrap();
+        if shared {
+            assert!(decoded.global_palette().is_some());
+        }
+        for expected in &frames {
+            let frame = decoded.read_next_frame().unwrap().unwrap();
+            assert_eq!(frame.delay, 7);
+            assert_eq!(frame.buffer.as_ref(), expected, "shared palette: {shared}");
+        }
+        assert!(decoded.read_next_frame().unwrap().is_none());
+    }
+}
+
 #[test]
 fn incremental_limits_apply_across_input_boundaries() {
     use zengif::{DecodeEvent, GifError, IncrementalDecoder, Limits, Unstoppable};

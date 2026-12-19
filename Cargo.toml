@@ -24,7 +24,7 @@ inventory = ["std"]
 default = ["std", "zenquant"]
 # I/O adapters and native error kinds. The byte-oriented and zencodec APIs
 # build with alloc alone.
-std = ["weezl/std", "enough/std", "whereat/std", "zencodec/std", "linear-srgb/std", "garb/std"]
+std = ["weezl/std", "enough/std", "whereat/std", "zencodec/std", "linear-srgb/std", "garb/std", "zenquant?/std"]
 # zennode = ["dep:zennode"]
 # Expert-only cross-codec uniformity knobs. Pure visibility gate (no deps):
 # exposes `InternalParams` + `EncoderConfig::with_internal_params`, mirroring
@@ -35,7 +35,7 @@ __expert = ["std"]
 
 # Color quantization backends (choose one or more)
 # zenquant: Best perceptual quality (butteraugli/SSIMULACRA2), AGPL-3.0-or-later
-zenquant = ["std", "dep:zenquant"]
+zenquant = ["dep:zenquant", "dep:num-traits"]
 # quantette: Oklab k-means, high quality, fast, MIT/Apache-2.0
 quantette = ["std", "dep:quantette"]
 # quantizr: Fast, MIT licensed
@@ -77,7 +77,9 @@ garb = { version = "0.3.0", default-features = false }
 # Color quantization backends (optional)
 imagequant = { version = "4.4.1", optional = true }
 quantizr = { version = "1.4.3", optional = true }
-zenquant = { version = "0.1.4", optional = true, default-features = false, features = ["std"] }
+zenquant = { version = "0.1.4", optional = true, default-features = false }
+# Square root for shared-palette error measurement on alloc-only builds.
+num-traits = { version = "0.2.19", optional = true, default-features = false, features = ["libm"] }
 quantette = { version = "0.6.0", optional = true, default-features = false, features = ["kmeans", "std"] }
 color_quant = { version = "2.0.0", optional = true }
 

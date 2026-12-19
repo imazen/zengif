@@ -18,6 +18,8 @@
 //!
 //! [`QuantizerTrait`]: super::QuantizerTrait
 
+use alloc::vec::Vec;
+
 use super::QuantizedFrame;
 use crate::types::Rgba;
 

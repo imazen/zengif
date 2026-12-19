@@ -1,5 +1,7 @@
 //! zenquant quantizer backend.
 
+use alloc::vec::Vec;
+
 use super::{QuantizeConfig, QuantizedFrame, QuantizerTrait, compute_sample_indices};
 use crate::error::{GifError, Result};
 use crate::types::Rgba;

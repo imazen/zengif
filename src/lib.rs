@@ -105,7 +105,7 @@
 //!
 //! ### Color Quantization Backends
 //!
-//! With `std`, choose one or more quantization backends for encoding:
+//! The `zenquant` backend works with `alloc` alone. The other backends require `std`.
 //!
 //! | Feature | Quality | Speed | File Size | License | Use Case |
 //! |---------|---------|-------|-----------|---------|----------|
@@ -172,15 +172,12 @@ pub use decode::{Decoder, FrameIterator};
 #[cfg(all(feature = "std", feature = "__expert"))]
 pub use encode::InternalParams;
 pub use encode::{EncodeRequest, Encoder, EncoderConfig, PaletteStrategy, encode_gif};
-#[cfg(all(
-    feature = "std",
-    any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    )
+#[cfg(any(
+    feature = "zenquant",
+    feature = "quantette",
+    feature = "imagequant",
+    feature = "quantizr",
+    feature = "color_quant"
 ))]
 pub use encode::{encode_gif_shared_palette, encode_gif_with_quantizer};
 pub use error::{DecodeError, EncodeError, GifError, Result};
@@ -191,20 +188,17 @@ pub use quantize::ColorQuantQuantizer;
 pub use quantize::ImagequantQuantizer;
 #[cfg(all(feature = "std", feature = "quantette"))]
 pub use quantize::QuantetteQuantizer;
-#[cfg(all(
-    feature = "std",
-    any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    )
+#[cfg(any(
+    feature = "zenquant",
+    feature = "quantette",
+    feature = "imagequant",
+    feature = "quantizr",
+    feature = "color_quant"
 ))]
 pub use quantize::Quantizer;
 #[cfg(all(feature = "std", feature = "quantizr"))]
 pub use quantize::QuantizrQuantizer;
-#[cfg(all(feature = "std", feature = "zenquant"))]
+#[cfg(feature = "zenquant")]
 pub use quantize::ZenquantQuantizer;
 pub use quantize::{QuantizeConfig, QuantizedFrame, QuantizerBackend, QuantizerTrait};
 pub use screen::{Screen, ScreenBuilder};
@@ -224,13 +218,16 @@ mod inventory;
 
 /// Sweep-plan construction over the encoder knob space (variant-
 /// generation playbook; see `zenjpeg/docs/VARIANT_GENERATION.md`).
-/// Requires at least one quantizer feature.
-#[cfg(any(
-    feature = "zenquant",
-    feature = "quantette",
-    feature = "imagequant",
-    feature = "quantizr",
-    feature = "color_quant"
+/// Requires `std` and at least one quantizer feature.
+#[cfg(all(
+    feature = "std",
+    any(
+        feature = "zenquant",
+        feature = "quantette",
+        feature = "imagequant",
+        feature = "quantizr",
+        feature = "color_quant"
+    )
 ))]
 pub mod sweep;
 pub use codec::{

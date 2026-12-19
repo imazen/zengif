@@ -352,6 +352,7 @@ dependencies = [
  "enough",
  "garb",
  "linear-srgb",
+ "num-traits",
  "rgb",
  "thiserror",
  "weezl",

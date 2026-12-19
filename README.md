@@ -392,10 +392,12 @@ zengif = { version = "0.8", default-features = false }
 
 The alloc-only build supports `decode_gif` from a slice and `IncrementalDecoder`
 for feeding bytes and borrowing composed zenpixels frames as they arrive. The
-zencodec adapters use the same decoder. For encoding, supply a frame palette
-or configure a global palette, and drain the encoder's pending bytes or collect
-them at `finish`. The `std` feature enables reader and writer adapters. The
-optional quantizer backends also enable `std`.
+zencodec adapters use the same decoder.
+
+Add `features = ["zenquant"]` to generate palettes from RGBA pixels in alloc-only
+builds. You can also supply a frame or global palette. Drain the encoder's
+pending bytes as frames are added, or collect them at `finish`. Reader and
+writer adapters and the other quantizer backends require `std`.
 
 <!-- crates.io:skip-start -->
 ## Benchmarks

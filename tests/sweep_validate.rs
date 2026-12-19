@@ -11,8 +11,7 @@
 //! Corpus: palette bands / noise / odd 509×381 / tiny (pattern 15:
 //! odd dims exercise width-edge paths).
 
-// Mirrors the lib's gating: `zengif::sweep` needs a quantizer backend,
-// `encode_gif`/`decode_gif` need std.
+// Sweep fingerprints use std and require a quantizer backend.
 #![cfg(all(
     feature = "std",
     any(
