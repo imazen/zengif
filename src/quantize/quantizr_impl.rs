@@ -142,7 +142,9 @@ impl QuantizerTrait for QuantizrQuantizer {
         }
 
         let needs_transparent = config.use_background
-            && (frames.len() > 1 || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
+            && (frames.len() > 1
+                || config.force_transparent
+                || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
         let mut options = Options::default();
         options
             .set_max_colors(if needs_transparent { 255 } else { 256 })

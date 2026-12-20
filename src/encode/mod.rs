@@ -310,6 +310,8 @@ pub fn encode_gif_with_quantizer<Q: crate::quantize::QuantizerTrait>(
         dithering: config.dithering,
         use_background: config.use_transparency,
         max_palette_frames: None, // Sample all frames for shared palette
+        lossy_tolerance: config.lossy_tolerance,
+        force_transparent: false,
     };
 
     // Collect frame references for shared palette building
@@ -1509,6 +1511,72 @@ mod tests {
         assert!(
             trans_count > 900,
             "expected >900 transparent pixels in 1024-pixel frame, got {trans_count}"
+        );
+    }
+
+    #[cfg(all(feature = "std", feature = "zenquant"))]
+    #[test]
+    fn scene_cut_builds_shared_scene_palette_across_streaming_boundary() {
+        // 6 frames of warm red/orange scene, then hard cut to 6 frames of cool blue/cyan scene.
+        // With max_buffer_frames = 4, the cut occurs during streaming after the initial buffer.
+        // Scene 2 frames should share a single local palette (zero flicker within Scene 2)
+        // and preserve blue/cyan fidelity.
+        let (w, h) = (64u16, 48u16);
+        let make_scene = |cool: bool, step: u8| -> Vec<Rgba> {
+            let mut px = Vec::with_capacity(usize::from(w) * usize::from(h));
+            for y in 0..h {
+                for x in 0..w {
+                    let gx = ((x as u32 * 3 + step as u32) % 200) as u8;
+                    let gy = ((y as u32 * 4) % 200) as u8;
+                    if cool {
+                        px.push(Rgba::rgb(10 + (gx / 8), 80 + (gy / 2), 160 + (gx / 3)));
+                    } else {
+                        px.push(Rgba::rgb(180 + (gx / 3), 50 + (gy / 2), 15 + (gx / 8)));
+                    }
+                }
+            }
+            px
+        };
+
+        let config = EncoderConfig::new().max_buffer_frames(4);
+        let limits = crate::limits::Limits::none();
+        let mut enc = EncodeRequest::new(&config, w, h)
+            .limits(&limits)
+            .stop(&Unstoppable)
+            .build()
+            .unwrap();
+        for i in 0..6u8 {
+            enc.add_frame(FrameInput::new(w, h, 4, make_scene(false, i)))
+                .unwrap();
+        }
+        for i in 0..6u8 {
+            enc.add_frame(FrameInput::new(w, h, 4, make_scene(true, i)))
+                .unwrap();
+        }
+        let gif_bytes = enc.finish().unwrap();
+
+        let mut opts = ::gif::DecodeOptions::new();
+        opts.set_color_output(::gif::ColorOutput::Indexed);
+        let mut dec = opts.read_info(gif_bytes.as_slice()).unwrap();
+        let mut local_palettes: Vec<Option<Vec<u8>>> = Vec::new();
+        while let Some(fr) = dec.read_next_frame().unwrap() {
+            local_palettes.push(fr.palette.clone());
+        }
+        assert_eq!(local_palettes.len(), 12);
+        // Scene 1 frames reuse the global palette.
+        assert!(
+            local_palettes[..6].iter().all(Option::is_none),
+            "Scene 1 should use global palette"
+        );
+        // Scene 2 frames should share ONE identical local palette after the scene cut.
+        let scene2_pal = local_palettes[6]
+            .as_ref()
+            .expect("Scene 2 cut frame must get a local scene palette");
+        assert!(
+            local_palettes[6..]
+                .iter()
+                .all(|p| p.as_ref() == Some(scene2_pal)),
+            "all Scene 2 frames should share the same local scene palette"
         );
     }
 }

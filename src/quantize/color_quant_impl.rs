@@ -112,7 +112,9 @@ impl QuantizerTrait for ColorQuantQuantizer {
 
         let sampling_factor = color_quant_sample_factor(config.quality);
         let needs_transparent = config.use_background
-            && (frames.len() > 1 || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
+            && (frames.len() > 1
+                || config.force_transparent
+                || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
         let colors = if needs_transparent { 255 } else { 256 };
 
         let nq = NeuQuant::new(sampling_factor, colors, &all_pixels);

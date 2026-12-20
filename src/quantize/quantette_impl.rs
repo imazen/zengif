@@ -149,7 +149,9 @@ impl QuantizerTrait for QuantetteQuantizer {
         // (unchanged pixels are encoded as transparent); source transparency
         // needs one regardless (sweep issue #14).
         let needs_transparent = config.use_background
-            && (frames.len() > 1 || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
+            && (frames.len() > 1
+                || config.force_transparent
+                || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
 
         let mut all_srgb: Vec<Srgb<u8>> = Vec::new();
         for &idx in &sample_indices {

@@ -97,6 +97,26 @@ pub struct QuantizeConfig {
     /// If None, all frames are used. If Some(n), uniformly samples n frames.
     /// This limits CPU/memory usage for large animations.
     pub max_palette_frames: Option<usize>,
+    /// Lossy frame-differencing tolerance (0-255 per channel) propagated from
+    /// `EncoderConfig::lossy_tolerance` for temporal-lock tuning.
+    #[cfg(any(
+        feature = "zenquant",
+        feature = "quantette",
+        feature = "imagequant",
+        feature = "quantizr",
+        feature = "color_quant"
+    ))]
+    pub(crate) lossy_tolerance: u8,
+    /// Force reserving a transparent palette slot even when `frames.len() == 1`
+    /// (e.g., when rebuilding a mid-stream scene palette for a multi-frame animation).
+    #[cfg(any(
+        feature = "zenquant",
+        feature = "quantette",
+        feature = "imagequant",
+        feature = "quantizr",
+        feature = "color_quant"
+    ))]
+    pub(crate) force_transparent: bool,
 }
 
 impl Default for QuantizeConfig {
@@ -106,6 +126,22 @@ impl Default for QuantizeConfig {
             dithering: 0.5,
             use_background: true,
             max_palette_frames: None, // Use all frames by default
+            #[cfg(any(
+                feature = "zenquant",
+                feature = "quantette",
+                feature = "imagequant",
+                feature = "quantizr",
+                feature = "color_quant"
+            ))]
+            lossy_tolerance: 0,
+            #[cfg(any(
+                feature = "zenquant",
+                feature = "quantette",
+                feature = "imagequant",
+                feature = "quantizr",
+                feature = "color_quant"
+            ))]
+            force_transparent: false,
         }
     }
 }
@@ -118,6 +154,22 @@ impl QuantizeConfig {
             dithering: 0.0,
             use_background: true,
             max_palette_frames: None,
+            #[cfg(any(
+                feature = "zenquant",
+                feature = "quantette",
+                feature = "imagequant",
+                feature = "quantizr",
+                feature = "color_quant"
+            ))]
+            lossy_tolerance: 0,
+            #[cfg(any(
+                feature = "zenquant",
+                feature = "quantette",
+                feature = "imagequant",
+                feature = "quantizr",
+                feature = "color_quant"
+            ))]
+            force_transparent: false,
         }
     }
 

@@ -215,6 +215,12 @@ pub struct Encoder<'a> {
     ))]
     initial_buffered_remaining: usize,
 
+    /// Lightweight streaming scene-cut detector (1-frame flash-rejection lookahead
+    /// aligned with `pending_frame`). Splits shared palettes at scene cuts when
+    /// `palette_error_threshold` is enabled.
+    #[cfg(feature = "zenquant")]
+    scene_detector: Option<zenquant::SceneDetector>,
+
     /// Cumulative animation duration in milliseconds (for max_animation_ms enforcement).
     cumulative_duration_ms: u64,
 
@@ -400,6 +406,8 @@ impl<'a> Encoder<'a> {
                 feature = "color_quant"
             ))]
             initial_buffered_remaining: 0,
+            #[cfg(feature = "zenquant")]
+            scene_detector: None,
             cumulative_duration_ms: 0,
             failed: false,
         })
@@ -727,7 +735,7 @@ impl<'a> Encoder<'a> {
         }
 
         // Direct encode mode
-        self.queue_frame(input, false, stop)
+        self.queue_frame(input, false, false, stop)
     }
 
     #[cfg(any(
@@ -811,6 +819,43 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    #[cfg(any(
+        feature = "zenquant",
+        feature = "quantette",
+        feature = "imagequant",
+        feature = "quantizr",
+        feature = "color_quant"
+    ))]
+    fn make_quant_config(&self, force_transparent: bool) -> crate::quantize::QuantizeConfig {
+        crate::quantize::QuantizeConfig {
+            quality: self.config.quality,
+            dithering: self.config.dithering,
+            use_background: self.config.use_transparency,
+            max_palette_frames: None,
+            lossy_tolerance: self.config.lossy_tolerance,
+            force_transparent,
+        }
+    }
+
+    #[cfg(feature = "zenquant")]
+    fn rebuild_active_scene_palette(
+        &mut self,
+        frame_refs: &[&[Rgba]],
+        stop: &dyn Stop,
+    ) -> Result<()> {
+        let quant_config = self.make_quant_config(self.config.use_transparency);
+        self.gray_mode = None;
+        self.shared_palette_baseline_rmse = None;
+        let _ = self.quantizer.build_shared_palette(
+            frame_refs,
+            self.width,
+            self.height,
+            &quant_config,
+            stop,
+        )?;
+        Ok(())
+    }
+
     /// Build shared palette from buffered frames and encode them all.
     #[cfg(any(
         feature = "zenquant",
@@ -820,21 +865,11 @@ impl<'a> Encoder<'a> {
         feature = "color_quant"
     ))]
     fn flush_buffer(&mut self, stop: &dyn Stop) -> Result<()> {
-        use crate::quantize::QuantizeConfig;
-
         if self.buffered_frames.is_empty() {
             return Ok(());
         }
 
         stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
-
-        // Build quantize config
-        let quant_config = QuantizeConfig {
-            quality: self.config.quality,
-            dithering: self.config.dithering,
-            use_background: self.config.use_transparency,
-            max_palette_frames: None, // Use all buffered frames for palette
-        };
 
         // Collect frame pixel references
         let frame_refs: Vec<&[Rgba]> = self
@@ -847,21 +882,7 @@ impl<'a> Encoder<'a> {
         // exact gray palette directly and skip the RGBA quantizer's histogram +
         // k-means. Reserve a transparent slot only when MORE THAN ONE frame is
         // buffered (frame differencing between them introduces transparency).
-        //
-        // A single buffered frame needs no slot — even when it flushes mid-stream
-        // because it exceeds `max_buffer_bytes` (a >64 MB single frame). The old
-        // `!is_final` guard wrongly reserved a slot there, which pushed a full
-        // 256-level grayscale image to 257 entries → `try_build` bailed to the
-        // (lossy) quantizer. If more frames *do* arrive after such a flush, the
-        // committed palette has no transparent slot, so `prepare_frame_quantized`
-        // disables frame differencing for it (encodes full frames, still exact).
         let force_transparent = self.config.use_transparency && frame_refs.len() > 1;
-        // The gray fast path is a LOSSLESS optimization, so engage it only for
-        // lossless intent (quality 100). At lower quality the user asked for
-        // lossy/smaller output, where the configured (rate-aware) quantizer
-        // wins — the exact gray palette is byte-identical to the lossless
-        // backends but larger than the lossy ones, so overriding them would
-        // cost bytes (see benchmarks/grayscale_rd_2026-06-13.md).
         let gray = self
             .config
             .allows_exact_gray()
@@ -869,14 +890,48 @@ impl<'a> Encoder<'a> {
                 crate::quantize::grayscale::GrayPalette::try_build(&frame_refs, force_transparent)
             })
             .flatten();
+
+        // Detect scene cuts within the buffered window when hybrid local palettes
+        // are allowed (`palette_error_threshold.is_some()`). Scene 0 builds the
+        // Global Color Table; each subsequent scene gets its own shared palette so
+        // frames within each scene share a stable, flicker-free palette.
+        #[cfg(feature = "zenquant")]
+        let cuts: Vec<usize> = if gray.is_none() && self.config.palette_error_threshold.is_some() {
+            let mut detector = zenquant::SceneDetector::new();
+            let mut found = Vec::new();
+            let w = usize::from(self.width);
+            let h = usize::from(self.height);
+            for px in &frame_refs {
+                stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
+                let zq_px: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(px);
+                if let Some(cut) = detector.push_frame_rgba(zenquant::ImgRef::new(zq_px, w, h))
+                    && cut > 0
+                    && cut < frame_refs.len()
+                {
+                    found.push(cut);
+                }
+            }
+            self.scene_detector = Some(detector);
+            found
+        } else {
+            self.scene_detector = None;
+            Vec::new()
+        };
+
+        #[cfg(feature = "zenquant")]
+        let first_scene_end = cuts.first().copied().unwrap_or(frame_refs.len());
+        #[cfg(not(feature = "zenquant"))]
+        let first_scene_end = frame_refs.len();
+
+        let quant_config = self.make_quant_config(force_transparent);
         let palette_bytes = if let Some(gray) = gray {
             let bytes = gray.palette_bytes().to_vec();
             self.gray_mode = Some(gray);
             bytes
         } else {
-            // Build shared palette via the configured quantizer.
+            // Build shared palette via the configured quantizer (for Scene 0).
             self.quantizer.build_shared_palette(
-                &frame_refs,
+                &frame_refs[..first_scene_end],
                 self.width,
                 self.height,
                 &quant_config,
@@ -893,23 +948,79 @@ impl<'a> Encoder<'a> {
 
         // Keep every buffered canvas charged until ownership is transferred
         // to the pending or previous frame, or the canvas is dropped.
-        let frames = core::mem::take(&mut self.buffered_frames);
+        let mut frames: Vec<Option<PackedFrame>> = core::mem::take(&mut self.buffered_frames)
+            .into_iter()
+            .map(Some)
+            .collect();
         self.buffered_bytes = 0;
-        self.initial_buffered_remaining = frames.len();
-        for frame_input in frames {
-            self.queue_frame(frame_input, true, stop)?;
+        self.initial_buffered_remaining = first_scene_end;
+
+        #[cfg(feature = "zenquant")]
+        let mut next_cut_pos = 0usize;
+
+        for idx in 0..frames.len() {
+            let frame_input = frames[idx].take().expect("buffered frame present");
+            self.queue_frame(frame_input, true, true, stop)?;
+
+            #[cfg(feature = "zenquant")]
+            if cuts.get(next_cut_pos).copied() == Some(idx) {
+                next_cut_pos += 1;
+                let scene_end = cuts.get(next_cut_pos).copied().unwrap_or(frames.len());
+                // `frames[idx - 1]` (last frame of previous scene) was just written by
+                // `queue_frame`, and `frames[idx]` is now staged in `self.pending_frame`.
+                // Build the new scene's shared palette from `frames[idx..scene_end]`.
+                let pending = self.pending_frame.take();
+                let mut scene_refs: Vec<&[Rgba]> = Vec::with_capacity(scene_end - idx);
+                if let Some(ref p) = pending {
+                    scene_refs.push(rgba(&p.pixels));
+                }
+                for f in frames[idx + 1..scene_end].iter().flatten() {
+                    scene_refs.push(rgba(&f.pixels));
+                }
+                let res = self.rebuild_active_scene_palette(&scene_refs, stop);
+                self.pending_frame = pending;
+                res?;
+                self.initial_buffered_remaining = scene_end - idx;
+            }
         }
 
         Ok(())
     }
 
     /// Retain one canvas so disposal can account for the next display.
-    fn queue_frame(&mut self, input: PackedFrame, tracked: bool, stop: &dyn Stop) -> Result<()> {
+    fn queue_frame(
+        &mut self,
+        input: PackedFrame,
+        tracked: bool,
+        from_buffer: bool,
+        stop: &dyn Stop,
+    ) -> Result<()> {
         if !tracked {
             self.stats
                 .try_alloc(rgba(&input.pixels).len() * 4, &self.limits)?;
         }
+        #[cfg(not(feature = "zenquant"))]
+        let _ = from_buffer;
         if let Some(previous) = self.pending_frame.take() {
+            #[cfg(feature = "zenquant")]
+            if !from_buffer
+                && self.computed_palette.is_some()
+                && self.config.palette_error_threshold.is_some()
+                && let Some(ref mut det) = self.scene_detector
+            {
+                let zq_px: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(rgba(&input.pixels));
+                if det
+                    .push_frame_rgba(zenquant::ImgRef::new(
+                        zq_px,
+                        usize::from(self.width),
+                        usize::from(self.height),
+                    ))
+                    .is_some()
+                {
+                    self.rebuild_active_scene_palette(&[rgba(&previous.pixels)], stop)?;
+                    self.initial_buffered_remaining = 1;
+                }
+            }
             let clear =
                 super::needs_canvas_clear(rgba(&previous.pixels), rgba(&input.pixels), stop)?;
             self.write_pending_frame(previous, clear, stop)?;
@@ -1150,8 +1261,6 @@ impl<'a> Encoder<'a> {
         input: &PackedFrame,
         stop: &dyn Stop,
     ) -> Result<gif::Frame<'static>> {
-        use crate::quantize::QuantizeConfig;
-
         // Upper cap on baseline RMSE so a genuinely starved frame-0 outlier
         // (e.g., 1 blue frame buffered with 31 red frames, RMSE ~100+) cannot
         // inflate the baseline, while full-gamut 24-bit video/textures (whose
@@ -1160,12 +1269,7 @@ impl<'a> Encoder<'a> {
         const MAX_BASELINE_RMSE: f32 = 32.0;
 
         let input_pixels = rgba(&input.pixels);
-        let quant_config = QuantizeConfig {
-            quality: self.config.quality,
-            dithering: self.config.dithering,
-            use_background: self.config.use_transparency,
-            max_palette_frames: None,
-        };
+        let quant_config = self.make_quant_config(false);
 
         // Quantize the full canvas so dithering has no cropped-box border artifacts,
         // `background` always matches frame dimensions, and temporal remapping tracks
@@ -1473,6 +1577,15 @@ impl<'a> Encoder<'a> {
         self.flush_buffer(stop)?;
 
         if let Some(input) = self.pending_frame.take() {
+            #[cfg(feature = "zenquant")]
+            if self.computed_palette.is_some()
+                && self.config.palette_error_threshold.is_some()
+                && let Some(ref mut det) = self.scene_detector
+                && det.finish().is_some()
+            {
+                self.rebuild_active_scene_palette(&[rgba(&input.pixels)], stop)?;
+                self.initial_buffered_remaining = 1;
+            }
             // The last disposal also applies when playback loops to frame zero.
             self.write_pending_frame(input, self.first_frame_has_alpha.unwrap_or(false), stop)?;
         }
