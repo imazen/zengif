@@ -111,9 +111,18 @@ impl QuantizerTrait for ColorQuantQuantizer {
         }
 
         let sampling_factor = color_quant_sample_factor(config.quality);
+        let needs_transparent = config.use_background
+            && (frames.len() > 1 || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
+        let colors = if needs_transparent { 255 } else { 256 };
 
-        let nq = NeuQuant::new(sampling_factor, 256, &all_pixels);
-        let palette_rgba = nq.color_map_rgba();
+        let nq = NeuQuant::new(sampling_factor, colors, &all_pixels);
+        let mut palette_rgba = nq.color_map_rgba();
+        if needs_transparent
+            && Self::find_transparent_index(&palette_rgba).is_none()
+            && palette_rgba.len() / 4 < 256
+        {
+            palette_rgba.extend_from_slice(&[0, 0, 0, 0]);
+        }
         let palette_rgb = Self::rgba_to_rgb(&palette_rgba);
 
         self.shared_palette = Some(palette_rgba);
@@ -139,15 +148,25 @@ impl QuantizerTrait for ColorQuantQuantizer {
         // so we do manual nearest-color lookup
         let pixel_bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
 
+        let transparent_index = Self::find_transparent_index(palette_rgba);
+
         // Use the shared palette's RGBA data to create a lookup
         // For each pixel, find the closest color in the shared palette
         let indexed: Vec<u8> = pixel_bytes
             .chunks(4)
             .map(|pix| {
-                // Find closest color in palette
+                if pix[3] < 128
+                    && let Some(ti) = transparent_index
+                {
+                    return ti;
+                }
+                // Find closest opaque color in palette
                 let mut best_idx = 0u8;
                 let mut best_dist = u32::MAX;
                 for (i, pc) in palette_rgba.chunks(4).enumerate() {
+                    if pix[3] >= 128 && pc[3] < 128 {
+                        continue;
+                    }
                     let dr = (pix[0] as i32 - pc[0] as i32).unsigned_abs();
                     let dg = (pix[1] as i32 - pc[1] as i32).unsigned_abs();
                     let db = (pix[2] as i32 - pc[2] as i32).unsigned_abs();
@@ -165,7 +184,7 @@ impl QuantizerTrait for ColorQuantQuantizer {
         Ok(QuantizedFrame {
             palette: Self::rgba_to_rgb(palette_rgba),
             pixels: indexed,
-            transparent_index: Self::find_transparent_index(palette_rgba),
+            transparent_index,
         })
     }
 

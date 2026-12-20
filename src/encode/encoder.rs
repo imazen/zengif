@@ -19,8 +19,8 @@ use super::config::default_buffer_frames;
     feature = "quantizr",
     feature = "color_quant"
 ))]
-use super::palette::compute_remap_rmse;
-use super::palette::{DiffResult, ScratchBuffer, compute_frame_diff_pooled};
+use super::palette::{compute_remap_rmse, find_unused_palette_slot};
+use super::palette::{diff_indexed_against_canvas, fill_rendered_canvas};
 use super::{EncodeRequest, EncoderConfig};
 use crate::gif;
 use crate::stop::AnimationStops;
@@ -102,8 +102,9 @@ pub struct Encoder<'a> {
     /// Configuration (borrowed or owned).
     config: Cow<'a, EncoderConfig>,
 
-    /// Previous frame for transparency optimization.
-    previous_frame: Option<zenpixels::PixelBuf>,
+    /// Actual displayed GIF canvas after the previous frame, for post-quantization
+    /// transparency differencing and tight bounding-box cropping.
+    rendered_canvas: Option<Vec<Rgba>>,
 
     /// One full display canvas of lookahead: GIF erasure is specified on
     /// the preceding frame, before the next frame's transparent pixels draw.
@@ -188,8 +189,31 @@ pub struct Encoder<'a> {
     ))]
     gray_mode: Option<crate::quantize::grayscale::GrayPalette>,
 
-    /// Reusable scratch buffer to avoid per-frame allocations.
-    scratch: ScratchBuffer,
+    /// Natural quantization RMSE of frames belonging to the current shared palette.
+    ///
+    /// `palette_error_threshold` triggers per-frame fallback when a frame's RMSE
+    /// exceeds `baseline + threshold`, so truecolor video (whose intrinsic 256-color
+    /// RMSE is typically 6–12) stays on the shared palette while genuine palette
+    /// mismatches (color shifts, scene cuts, outliers) still fall back cleanly.
+    #[cfg(any(
+        feature = "zenquant",
+        feature = "quantette",
+        feature = "imagequant",
+        feature = "quantizr",
+        feature = "color_quant"
+    ))]
+    shared_palette_baseline_rmse: Option<f32>,
+
+    /// Remaining frames from the initial shared-palette buffer (including the
+    /// one-frame lookahead in `pending_frame`).
+    #[cfg(any(
+        feature = "zenquant",
+        feature = "quantette",
+        feature = "imagequant",
+        feature = "quantizr",
+        feature = "color_quant"
+    ))]
+    initial_buffered_remaining: usize,
 
     /// Cumulative animation duration in milliseconds (for max_animation_ms enforcement).
     cumulative_duration_ms: u64,
@@ -311,7 +335,7 @@ impl<'a> Encoder<'a> {
             height,
             has_global_palette,
             config,
-            previous_frame: None,
+            rendered_canvas: None,
             pending_frame: None,
             first_frame_has_alpha: None,
             frame_index: 0,
@@ -360,7 +384,22 @@ impl<'a> Encoder<'a> {
                 feature = "color_quant"
             ))]
             gray_mode: None,
-            scratch: ScratchBuffer::default(),
+            #[cfg(any(
+                feature = "zenquant",
+                feature = "quantette",
+                feature = "imagequant",
+                feature = "quantizr",
+                feature = "color_quant"
+            ))]
+            shared_palette_baseline_rmse: None,
+            #[cfg(any(
+                feature = "zenquant",
+                feature = "quantette",
+                feature = "imagequant",
+                feature = "quantizr",
+                feature = "color_quant"
+            ))]
+            initial_buffered_remaining: 0,
             cumulative_duration_ms: 0,
             failed: false,
         })
@@ -850,11 +889,13 @@ impl<'a> Encoder<'a> {
         self.ensure_encoder_created(&palette_bytes)?;
 
         self.computed_palette = Some(palette_bytes);
+        self.shared_palette_baseline_rmse = None;
 
         // Keep every buffered canvas charged until ownership is transferred
         // to the pending or previous frame, or the canvas is dropped.
         let frames = core::mem::take(&mut self.buffered_frames);
         self.buffered_bytes = 0;
+        self.initial_buffered_remaining = frames.len();
         for frame_input in frames {
             self.queue_frame(frame_input, true, stop)?;
         }
@@ -878,8 +919,8 @@ impl<'a> Encoder<'a> {
     }
 
     fn clear_previous(&mut self) {
-        if let Some(previous) = self.previous_frame.take() {
-            self.stats.track_dealloc(rgba(&previous).len() * 4);
+        if let Some(previous) = self.rendered_canvas.take() {
+            self.stats.track_dealloc(previous.len() * 4);
         }
     }
 
@@ -898,17 +939,25 @@ impl<'a> Encoder<'a> {
             self.clear_previous();
         }
         let mut frame = self.prepare_frame(&input, stop)?;
+        let need_global = clear_after
+            || (self.config.use_transparency
+                && !clear_after
+                && self.rendered_canvas.is_none()
+                && frame.palette.is_none());
+        let configured: Vec<u8> = if need_global {
+            self.config
+                .global_palette
+                .as_ref()
+                .map(|p| p.iter().flat_map(|c| [c.r, c.g, c.b]).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         if clear_after {
             debug_assert_eq!(
                 (frame.left, frame.top, frame.width, frame.height),
                 (0, 0, self.width, self.height)
             );
-            let configured: Vec<u8> = self
-                .config
-                .global_palette
-                .as_ref()
-                .map(|p| p.iter().flat_map(|c| [c.r, c.g, c.b]).collect())
-                .unwrap_or_default();
             #[cfg(any(
                 feature = "zenquant",
                 feature = "quantette",
@@ -932,12 +981,49 @@ impl<'a> Encoder<'a> {
             .write_frame(&frame)
             .map_err(|e| at!(GifError::from_gif_encode(e)))?;
         stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
-        self.clear_previous();
+        let input_bytes = rgba(&input.pixels).len() * 4;
+        drop(input);
+        self.stats.track_dealloc(input_bytes);
         if self.config.use_transparency && !clear_after {
-            // The pending canvas's existing memory charge follows its owner.
-            self.previous_frame = Some(input.pixels);
+            if self.rendered_canvas.is_none() {
+                // First frame (or first after clear_after): encoded full canvas.
+                // Reuse the exact memory slot just released by `input`.
+                self.stats.try_alloc(input_bytes, &self.limits)?;
+                #[cfg(any(
+                    feature = "zenquant",
+                    feature = "quantette",
+                    feature = "imagequant",
+                    feature = "quantizr",
+                    feature = "color_quant"
+                ))]
+                let global = self.computed_palette.as_deref().unwrap_or(&configured);
+                #[cfg(not(any(
+                    feature = "zenquant",
+                    feature = "quantette",
+                    feature = "imagequant",
+                    feature = "quantizr",
+                    feature = "color_quant"
+                )))]
+                let global = configured.as_slice();
+                let active_palette = frame.palette.as_deref().unwrap_or(global);
+                self.rendered_canvas = Some(fill_rendered_canvas(
+                    frame.buffer.as_ref(),
+                    active_palette,
+                    frame.transparent,
+                ));
+            }
         } else {
-            self.stats.track_dealloc(rgba(&input.pixels).len() * 4);
+            self.clear_previous();
+        }
+        #[cfg(any(
+            feature = "zenquant",
+            feature = "quantette",
+            feature = "imagequant",
+            feature = "quantizr",
+            feature = "color_quant"
+        ))]
+        {
+            self.initial_buffered_remaining = self.initial_buffered_remaining.saturating_sub(1);
         }
         self.frame_index += 1;
         Ok(())
@@ -1003,32 +1089,6 @@ impl<'a> Encoder<'a> {
         }))
     }
 
-    fn frame_pixels(&mut self, input: &PackedFrame, allow_diff: bool) -> DiffResult {
-        if allow_diff
-            && let Some(previous) = &self.previous_frame
-            && let Some(diff) = compute_frame_diff_pooled(
-                rgba(&input.pixels),
-                rgba(previous),
-                input.width,
-                input.height,
-                self.config.lossy_tolerance,
-                &mut self.scratch,
-            )
-        {
-            return diff;
-        }
-        let mut pixels = core::mem::take(&mut self.scratch.frame_pixels);
-        pixels.clear();
-        pixels.extend_from_slice(rgba(&input.pixels));
-        DiffResult {
-            pixels,
-            left: 0,
-            top: 0,
-            width: input.width,
-            height: input.height,
-        }
-    }
-
     fn prepare_frame_passthrough(
         &mut self,
         input: &PackedFrame,
@@ -1037,27 +1097,41 @@ impl<'a> Encoder<'a> {
         stop: &dyn Stop,
     ) -> Result<Option<gif::Frame<'static>>> {
         let transparent_index = palette.find_transparent_index();
-        // A diff can hide incompatible source pixels. Use it only when the
-        // palette can represent both opaque and transparent pixels.
-        let allow_diff = self.config.use_transparency
-            && transparent_index.is_some()
-            && palette.colors().iter().any(|color| color.a >= 128);
-        let region = self.frame_pixels(input, allow_diff);
-        let mapped = palette.map_gif_pixels(&region.pixels, transparent_index, stop);
-        self.scratch.frame_pixels = region.pixels;
-        let Some(pixels) = mapped? else {
+        let input_pixels = rgba(&input.pixels);
+        // Validate and map the full input frame first so incompatible source alpha
+        // is never masked by differencing.
+        let Some(pixels) = palette.map_gif_pixels(input_pixels, transparent_index, stop)? else {
             return Ok(None);
         };
 
+        let palette_rgb = palette.to_rgb_bytes();
+        let (left, top, width, height, pixels) = if self.config.use_transparency
+            && let Some(canvas) = self.rendered_canvas.as_mut()
+        {
+            let diff = diff_indexed_against_canvas(
+                pixels,
+                &palette_rgb,
+                transparent_index,
+                input_pixels,
+                canvas,
+                input.width,
+                input.height,
+                self.config.lossy_tolerance,
+            );
+            (diff.left, diff.top, diff.width, diff.height, diff.pixels)
+        } else {
+            (0, 0, input.width, input.height, pixels)
+        };
+
         Ok(Some(gif::Frame {
-            left: region.left,
-            top: region.top,
-            width: region.width,
-            height: region.height,
+            left,
+            top,
+            width,
+            height,
             delay: input.delay,
             dispose: gif::DisposalMethod::Keep,
             transparent: transparent_index,
-            palette: use_local_palette.then(|| palette.to_rgb_bytes()),
+            palette: use_local_palette.then_some(palette_rgb),
             buffer: Cow::Owned(pixels),
             ..Default::default()
         }))
@@ -1078,20 +1152,14 @@ impl<'a> Encoder<'a> {
     ) -> Result<gif::Frame<'static>> {
         use crate::quantize::QuantizeConfig;
 
-        // A slot-less gray palette can't represent transparent diff markers.
-        let allow_diff = self.config.use_transparency
-            && self
-                .gray_mode
-                .as_ref()
-                .is_none_or(|gray| gray.transparent_index().is_some());
-        let DiffResult {
-            pixels: frame_pixels,
-            left: frame_left,
-            top: frame_top,
-            width: frame_width,
-            height: frame_height,
-        } = self.frame_pixels(input, allow_diff);
+        // Upper cap on baseline RMSE so a genuinely starved frame-0 outlier
+        // (e.g., 1 blue frame buffered with 31 red frames, RMSE ~100+) cannot
+        // inflate the baseline, while full-gamut 24-bit video/textures (whose
+        // optimal 256-color Euclidean RGB RMSE can reach ~20-26) stay on the
+        // shared palette.
+        const MAX_BASELINE_RMSE: f32 = 32.0;
 
+        let input_pixels = rgba(&input.pixels);
         let quant_config = QuantizeConfig {
             quality: self.config.quality,
             dithering: self.config.dithering,
@@ -1099,35 +1167,28 @@ impl<'a> Encoder<'a> {
             max_palette_frames: None,
         };
 
-        // Use shared palette if available, otherwise per-frame quantization.
-        // With hybrid mode (palette_error_threshold is Some), frames that
-        // don't fit the shared palette well get their own local color table.
-        let (palette_bytes, pixels, transparent_index, use_local_palette) =
+        // Quantize the full canvas so dithering has no cropped-box border artifacts,
+        // `background` always matches frame dimensions, and temporal remapping tracks
+        // consistent full-frame coordinates. Post-quantization canvas diffing below
+        // emits transparent runs and tight bounding boxes against the actual displayed
+        // GIF canvas.
+        let (mut palette_bytes, pixels, mut transparent_index, use_local_palette) =
             if self.computed_palette.is_some() {
-                // Remap against the pre-computed shared palette. A grayscale
-                // stream uses the exact gray palette (no color search);
-                // everything else the configured quantizer.
-                //
-                // A gray palette can only represent a frame whose transparency
-                // (a == 0, from source OR frame differencing) fits its reserved
-                // slot. With no slot it would flatten transparent pixels to an
-                // opaque gray, so such a frame is quantized independently
-                // instead (`shared = None` → the per-frame fallback below).
                 let shared = if let Some(ref gray) = self.gray_mode {
-                    let representable = frame_pixels.iter().all(|p| {
-                        if p.a == 0 {
+                    let representable = input_pixels.iter().all(|p| {
+                        if p.a < 128 {
                             gray.transparent_index().is_some()
                         } else {
                             p.r == p.g && p.g == p.b
                         }
                     });
-                    representable.then(|| gray.remap(&frame_pixels))
+                    representable.then(|| gray.remap(input_pixels))
                 } else {
-                    let background = self.previous_frame.as_ref().map(rgba);
+                    let background = self.rendered_canvas.as_deref();
                     Some(self.quantizer.quantize_frame_with_palette_with_stop(
-                        &frame_pixels,
-                        frame_width,
-                        frame_height,
+                        input_pixels,
+                        input.width,
+                        input.height,
                         background,
                         &quant_config,
                         stop,
@@ -1136,21 +1197,35 @@ impl<'a> Encoder<'a> {
 
                 // Fall back to an independent per-frame palette when the shared
                 // palette can't represent the frame at all, or (hybrid mode)
-                // remaps it past the error threshold. For an exact gray remap
-                // RMSE is ~0, so the threshold never fires there.
+                // remaps it past `baseline + threshold`.
+                let mut accepted_rmse: Option<f32> = None;
                 let needs_per_frame = match &shared {
                     None => true,
-                    Some(q) => self.config.palette_error_threshold.is_some_and(|t| {
-                        compute_remap_rmse(&frame_pixels, &q.pixels, &q.palette) > t
-                    }),
+                    Some(q) => {
+                        if let Some(t) = self.config.palette_error_threshold {
+                            let rmse = compute_remap_rmse(input_pixels, &q.pixels, &q.palette);
+                            let base = match self.shared_palette_baseline_rmse {
+                                Some(b) => b,
+                                None => rmse.min(MAX_BASELINE_RMSE),
+                            };
+                            if rmse > base + t {
+                                true
+                            } else {
+                                accepted_rmse = Some(rmse);
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
                 };
 
                 if needs_per_frame {
-                    let background = self.previous_frame.as_ref().map(rgba);
+                    let background = self.rendered_canvas.as_deref();
                     let per_frame = self.quantizer.quantize_frame_with_stop(
-                        &frame_pixels,
-                        frame_width,
-                        frame_height,
+                        input_pixels,
+                        input.width,
+                        input.height,
                         background,
                         &quant_config,
                         stop,
@@ -1162,32 +1237,37 @@ impl<'a> Encoder<'a> {
                         true,
                     )
                 } else {
+                    if let Some(rmse) = accepted_rmse {
+                        match self.shared_palette_baseline_rmse {
+                            None => {
+                                self.shared_palette_baseline_rmse =
+                                    Some(rmse.min(MAX_BASELINE_RMSE));
+                            }
+                            Some(b) if self.initial_buffered_remaining > 0 => {
+                                self.shared_palette_baseline_rmse =
+                                    Some(b.max(rmse).min(MAX_BASELINE_RMSE));
+                            }
+                            Some(_) => {}
+                        }
+                    }
                     let q = shared.expect("shared is Some when needs_per_frame is false");
-                    // A backend can return an independent palette when the
-                    // shared one has no visible entries. Never interpret its
-                    // indices against the old global table.
                     let local = self.computed_palette.as_deref() != Some(q.palette.as_slice());
                     (q.palette, q.pixels, q.transparent_index, local)
                 }
             } else {
-                // Per-frame quantization (no shared palette). At lossless intent
-                // (quality 100) try the exact gray fast path first; at lower
-                // quality the configured (lossy, rate-aware) quantizer is what the
-                // user asked for and is smaller, so the gray path stays out of the
-                // way (see benchmarks/grayscale_rd_2026-06-13.md).
                 let gray = self
                     .config
                     .allows_exact_gray()
-                    .then(|| crate::quantize::grayscale::try_quantize_frame(&frame_pixels))
+                    .then(|| crate::quantize::grayscale::try_quantize_frame(input_pixels))
                     .flatten();
                 let quantized = if let Some(gray) = gray {
                     gray
                 } else {
-                    let background = self.previous_frame.as_ref().map(rgba);
+                    let background = self.rendered_canvas.as_deref();
                     self.quantizer.quantize_frame_with_stop(
-                        &frame_pixels,
-                        frame_width,
-                        frame_height,
+                        input_pixels,
+                        input.width,
+                        input.height,
                         background,
                         &quant_config,
                         stop,
@@ -1201,53 +1281,69 @@ impl<'a> Encoder<'a> {
                 )
             };
 
-        // Backend-independent guard (sweep issue #14): transparent pixels in
-        // the prepared frame — frame-diff markers (a == 0) or source
-        // transparency — MUST come back mapped to a transparent index. If the
-        // backend could not represent them (shared palette without a reserved
-        // slot), shipping this frame would paint unchanged/transparent regions
-        // with an opaque color. Re-encode the FULL frame independently instead.
-        let had_transparent = frame_pixels.iter().any(|p| p.a < 128);
-        let (palette_bytes, pixels, transparent_index, use_local_palette, geom) =
-            if had_transparent && transparent_index.is_none() {
-                self.scratch.frame_pixels = frame_pixels;
-                let background = self.previous_frame.as_ref().map(rgba);
-                let per_frame = self.quantizer.quantize_frame_with_stop(
-                    rgba(&input.pixels),
+        // Backend-independent guard (sweep issue #14): source transparency
+        // MUST come back mapped to a transparent index. If a shared palette
+        // without a reserved slot could not represent it, re-encode independently.
+        let had_transparent = input_pixels.iter().any(|p| p.a < 128);
+        let (pixels, use_local_palette) = if had_transparent && transparent_index.is_none() {
+            let background = self.rendered_canvas.as_deref();
+            let per_frame = self.quantizer.quantize_frame_with_stop(
+                input_pixels,
+                input.width,
+                input.height,
+                background,
+                &quant_config,
+                stop,
+            )?;
+            if per_frame.transparent_index.is_none() {
+                return Err(at!(GifError::QuantizationFailed {
+                    message: "quantizer produced no transparent index for transparent input"
+                }));
+            }
+            palette_bytes = per_frame.palette;
+            transparent_index = per_frame.transparent_index;
+            (per_frame.pixels, true)
+        } else {
+            (pixels, use_local_palette)
+        };
+
+        // For local-palette frames when diffing against a previous canvas, secure
+        // a transparent slot if none was reserved so unchanged pixels compress as
+        // transparent runs.
+        if self.config.use_transparency
+            && self.rendered_canvas.is_some()
+            && use_local_palette
+            && transparent_index.is_none()
+        {
+            let entries = palette_bytes.len() / 3;
+            if entries < 256 {
+                palette_bytes.extend_from_slice(&[0, 0, 0]);
+                transparent_index = Some(entries as u8);
+            } else if let Some(slot) = find_unused_palette_slot(&pixels, entries) {
+                transparent_index = Some(slot);
+            }
+        }
+
+        // Post-quantization rendered-canvas diffing: emit transparent runs for
+        // pixels matching the displayed canvas and crop to the tight dirty bbox.
+        let (frame_left, frame_top, frame_width, frame_height, pixels) =
+            if self.config.use_transparency
+                && let Some(canvas) = self.rendered_canvas.as_mut()
+            {
+                let diff = diff_indexed_against_canvas(
+                    pixels,
+                    &palette_bytes,
+                    transparent_index,
+                    input_pixels,
+                    canvas,
                     input.width,
                     input.height,
-                    background,
-                    &quant_config,
-                    stop,
-                )?;
-                // The redo may still lack a transparent index if the SOURCE
-                // itself had transparency the backend cannot express; that is
-                // a hard error rather than silent corruption.
-                if rgba(&input.pixels).iter().any(|p| p.a < 128)
-                    && per_frame.transparent_index.is_none()
-                {
-                    return Err(at!(GifError::QuantizationFailed {
-                        message: "quantizer produced no transparent index for transparent input"
-                    }));
-                }
-                (
-                    per_frame.palette,
-                    per_frame.pixels,
-                    per_frame.transparent_index,
-                    true,
-                    (0u16, 0u16, input.width, input.height),
-                )
+                    self.config.lossy_tolerance,
+                );
+                (diff.left, diff.top, diff.width, diff.height, diff.pixels)
             } else {
-                self.scratch.frame_pixels = frame_pixels;
-                (
-                    palette_bytes,
-                    pixels,
-                    transparent_index,
-                    use_local_palette,
-                    (frame_left, frame_top, frame_width, frame_height),
-                )
+                (0, 0, input.width, input.height, pixels)
             };
-        let (frame_left, frame_top, frame_width, frame_height) = geom;
 
         // If we're using the global color table and the shared palette was
         // accurate enough, omit the local color table to save ~768 bytes.
@@ -1257,6 +1353,9 @@ impl<'a> Encoder<'a> {
             Some(palette_bytes)
         };
 
+        // Only emit a GIF GCE transparent index if the encoded frame actually uses it.
+        let frame_transparent = transparent_index.filter(|ti| pixels.contains(ti));
+
         let frame = gif::Frame {
             left: frame_left,
             top: frame_top,
@@ -1264,7 +1363,7 @@ impl<'a> Encoder<'a> {
             height: frame_height,
             delay: input.delay,
             dispose: gif::DisposalMethod::Keep,
-            transparent: transparent_index,
+            transparent: frame_transparent,
             palette: frame_palette,
             buffer: Cow::Owned(pixels),
             ..Default::default()

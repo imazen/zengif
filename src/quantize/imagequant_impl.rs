@@ -181,6 +181,13 @@ impl QuantizerTrait for ImagequantQuantizer {
             })?;
         }
 
+        // Reserve a transparent slot for multi-frame transparency differencing so
+        // unchanged pixels compress as transparent runs instead of forcing full-frame
+        // local palette fallbacks.
+        if config.use_background && frames.len() > 1 {
+            let _ = histogram.add_fixed_color(imagequant::RGBA::new(0, 0, 0, 0), 0.0);
+        }
+
         // Quantize histogram to get shared palette
         let mut result = histogram.quantize(&self.attr).map_err(|_| {
             at!(GifError::QuantizationFailed {

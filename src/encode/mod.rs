@@ -1308,4 +1308,207 @@ mod tests {
         // Test transparent pixels
         assert_eq!(palette.find_nearest(Rgba::new(128, 128, 128, 0)), 3); // transparent
     }
+
+    #[test]
+    fn frame_diff_opposite_corners_keeps_interior_transparency() {
+        let width = 10u16;
+        let height = 10u16;
+        let prev = vec![Rgba::rgb(20, 40, 60); 100];
+        let mut curr = prev.clone();
+        curr[0] = Rgba::rgb(255, 0, 0);
+        curr[99] = Rgba::rgb(0, 255, 0);
+
+        let diff = compute_frame_diff(&curr, &prev, width, height)
+            .expect("full bbox with 98 unchanged pixels should still mask interior transparent");
+        assert_eq!(
+            (diff.left, diff.top, diff.width, diff.height),
+            (0, 0, 10, 10)
+        );
+        assert_eq!(diff.pixels[0], Rgba::rgb(255, 0, 0));
+        assert_eq!(diff.pixels[99], Rgba::rgb(0, 255, 0));
+        assert_eq!(
+            diff.pixels.iter().filter(|p| p.a == 0).count(),
+            98,
+            "all 98 unchanged interior pixels must be transparent"
+        );
+    }
+
+    #[cfg(feature = "zenquant")]
+    #[test]
+    fn post_quant_canvas_diff_prevents_slow_fade_drift() {
+        // A slow ramp (+4 per frame over 8 frames = +28 total) with lossy_tolerance=6.
+        // Pre-quant diffing compared raw frame t to raw frame t-1, freezing at 0 forever.
+        // Rendered-canvas diffing compares against the displayed canvas, so it updates
+        // whenever cumulative change exceeds tolerance.
+        let w = 16u16;
+        let h = 16u16;
+        let config = EncoderConfig::new()
+            .shared_palette(true)
+            .palette_error_threshold(None)
+            .dithering(0.0)
+            .lossy_tolerance(6);
+        let limits = crate::limits::Limits::none();
+        let mut enc = EncodeRequest::new(&config, w, h)
+            .limits(&limits)
+            .stop(&Unstoppable)
+            .build()
+            .unwrap();
+        for step in 0..8u8 {
+            let v = step * 4;
+            enc.add_frame(FrameInput::new(w, h, 4, vec![Rgba::rgb(v, v, v); 256]))
+                .unwrap();
+        }
+        let gif_bytes = enc.finish().unwrap();
+        let (_, decoded, _) = crate::decode::decode_gif(&gif_bytes, limits, &Unstoppable).unwrap();
+        let last_avg: u32 = decoded
+            .last()
+            .unwrap()
+            .pixels
+            .iter()
+            .map(|p| u32::from(p.r))
+            .sum::<u32>()
+            / 256;
+        assert!(
+            last_avg >= 22,
+            "slow fade must not freeze with lossy_tolerance=6; final avg was {last_avg}"
+        );
+    }
+
+    #[cfg(all(feature = "std", feature = "zenquant"))]
+    #[test]
+    fn shared_palette_baseline_rmse_avoids_spurious_per_frame_fallback() {
+        // Rich truecolor 24-bit gradient/texture (>5.0 intrinsic 256-color RGB RMSE)
+        // moving slightly across frames. Default palette_error_threshold (Some(5.0))
+        // must keep frames on the global shared palette instead of emitting LCTs on
+        // every frame.
+        let w = 48u16;
+        let h = 48u16;
+        let mut frames = Vec::new();
+        for f in 0..6u8 {
+            let mut px = Vec::with_capacity(usize::from(w) * usize::from(h));
+            for y in 0..h {
+                for x in 0..w {
+                    let r = ((x as u32 * 5 + y as u32 * 3 + f as u32 * 2) % 256) as u8;
+                    let g = ((x as u32 * 7 + y as u32 * 11 + f as u32) % 256) as u8;
+                    let b = ((x as u32 * 13 + y as u32 * 2) % 256) as u8;
+                    px.push(Rgba::rgb(r, g, b));
+                }
+            }
+            frames.push(FrameInput::new(w, h, 4, px));
+        }
+
+        let config = EncoderConfig::new(); // default shared_palette=true, threshold=Some(5.0)
+        let limits = crate::limits::Limits::none();
+        let mut enc = EncodeRequest::new(&config, w, h)
+            .limits(&limits)
+            .stop(&Unstoppable)
+            .build()
+            .unwrap();
+        for fr in frames {
+            enc.add_frame(fr).unwrap();
+        }
+        let gif_bytes = enc.finish().unwrap();
+
+        let mut opts = ::gif::DecodeOptions::new();
+        opts.set_color_output(::gif::ColorOutput::Indexed);
+        let mut dec = opts.read_info(gif_bytes.as_slice()).unwrap();
+        let mut lct_count = 0usize;
+        while let Some(fr) = dec.read_next_frame().unwrap() {
+            if fr.palette.is_some() {
+                lct_count += 1;
+            }
+        }
+        assert_eq!(
+            lct_count, 0,
+            "single-scene truecolor animation should not emit spurious local palettes"
+        );
+    }
+
+    #[cfg(feature = "imagequant")]
+    #[test]
+    fn imagequant_shared_palette_emits_transparent_runs() {
+        let w = 32u16;
+        let h = 32u16;
+        let mut f0 = vec![Rgba::rgb(40, 80, 160); usize::from(w) * usize::from(h)];
+        for (i, px) in f0.iter_mut().enumerate().take(64) {
+            *px = Rgba::rgb((i * 4) as u8, 100, 200);
+        }
+        let mut f1 = f0.clone();
+        // Change two opposite corners so bbox spans full frame.
+        f1[0] = Rgba::rgb(255, 20, 20);
+        f1[usize::from(w) * usize::from(h) - 1] = Rgba::rgb(20, 255, 20);
+
+        let config = EncoderConfig::new()
+            .quantizer(crate::Quantizer::imagequant())
+            .palette_error_threshold(None);
+        let limits = crate::limits::Limits::none();
+        let mut enc = EncodeRequest::new(&config, w, h)
+            .limits(&limits)
+            .stop(&Unstoppable)
+            .build()
+            .unwrap();
+        enc.add_frame(FrameInput::new(w, h, 4, f0)).unwrap();
+        enc.add_frame(FrameInput::new(w, h, 4, f1)).unwrap();
+        let gif_bytes = enc.finish().unwrap();
+
+        let mut opts = ::gif::DecodeOptions::new();
+        opts.set_color_output(::gif::ColorOutput::Indexed);
+        let mut dec = opts.read_info(gif_bytes.as_slice()).unwrap();
+        let _ = dec.read_next_frame().unwrap().unwrap();
+        let fr1 = dec.read_next_frame().unwrap().unwrap();
+        assert!(fr1.palette.is_none(), "frame 1 should reuse global palette");
+        let ti = fr1
+            .transparent
+            .expect("imagequant shared palette must reserve a transparent index");
+        let trans_count = fr1.buffer.iter().filter(|&&b| b == ti).count();
+        assert!(
+            trans_count > 900,
+            "expected >900 transparent pixels in 1024-pixel frame, got {trans_count}"
+        );
+    }
+
+    #[cfg(all(feature = "std", feature = "zenquant"))]
+    #[test]
+    fn zenquant_shared_palette_emits_transparent_runs_on_opposite_corners() {
+        let w = 32u16;
+        let h = 32u16;
+        let mut f0 = vec![Rgba::rgb(40, 80, 160); usize::from(w) * usize::from(h)];
+        for (i, px) in f0.iter_mut().enumerate().take(64) {
+            *px = Rgba::rgb((i * 4) as u8, 100, 200);
+        }
+        let mut f1 = f0.clone();
+        // Change two opposite corners so bbox spans the full frame.
+        f1[0] = Rgba::rgb(255, 20, 20);
+        f1[usize::from(w) * usize::from(h) - 1] = Rgba::rgb(20, 255, 20);
+
+        let config = EncoderConfig::new();
+        let limits = crate::limits::Limits::none();
+        let mut enc = EncodeRequest::new(&config, w, h)
+            .limits(&limits)
+            .stop(&Unstoppable)
+            .build()
+            .unwrap();
+        enc.add_frame(FrameInput::new(w, h, 4, f0)).unwrap();
+        enc.add_frame(FrameInput::new(w, h, 4, f1)).unwrap();
+        let gif_bytes = enc.finish().unwrap();
+
+        let mut opts = ::gif::DecodeOptions::new();
+        opts.set_color_output(::gif::ColorOutput::Indexed);
+        let mut dec = opts.read_info(gif_bytes.as_slice()).unwrap();
+        let fr0 = dec.read_next_frame().unwrap().unwrap();
+        assert_eq!(
+            fr0.transparent, None,
+            "opaque frame 0 should omit GCE transparent flag"
+        );
+        let fr1 = dec.read_next_frame().unwrap().unwrap();
+        assert!(fr1.palette.is_none(), "frame 1 should reuse global palette");
+        let ti = fr1.transparent.expect(
+            "zenquant shared palette must expose reserved transparent index for canvas diffing",
+        );
+        let trans_count = fr1.buffer.iter().filter(|&&b| b == ti).count();
+        assert!(
+            trans_count > 900,
+            "expected >900 transparent pixels in 1024-pixel frame, got {trans_count}"
+        );
+    }
 }

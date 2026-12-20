@@ -117,10 +117,13 @@ impl ZenquantQuantizer {
             stop,
         )
         .map_err(|error| Self::map_zq_err(error, "zenquant quantization failed"))?;
-        Self::finish_quantize(result)
+        Self::finish_quantize(result, false)
     }
 
-    fn finish_quantize(result: zenquant::QuantizeResult) -> Result<QuantizedFrame> {
+    fn finish_quantize(
+        result: zenquant::QuantizeResult,
+        keep_reserved_transparent: bool,
+    ) -> Result<QuantizedFrame> {
         let indices = result.indices();
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(indices.len()).map_err(|_| {
@@ -129,9 +132,13 @@ impl ZenquantQuantizer {
             })
         })?;
         pixels.extend_from_slice(indices);
-        let transparent_index = result
-            .transparent_index()
-            .filter(|index| pixels.contains(index));
+        let transparent_index = if keep_reserved_transparent {
+            result.transparent_index()
+        } else {
+            result
+                .transparent_index()
+                .filter(|index| pixels.contains(index))
+        };
         Ok(QuantizedFrame {
             palette: Self::palette_to_bytes(&result),
             pixels,
@@ -256,7 +263,7 @@ impl QuantizerTrait for ZenquantQuantizer {
         pixels: &[Rgba],
         width: u16,
         height: u16,
-        _background: Option<&[Rgba]>,
+        background: Option<&[Rgba]>,
         config: &QuantizeConfig,
         stop: &dyn Stop,
     ) -> Result<QuantizedFrame> {
@@ -291,7 +298,7 @@ impl QuantizerTrait for ZenquantQuantizer {
             Err(error) => return Err(Self::map_zq_err(error, "zenquant remapping failed")),
         };
 
-        Self::finish_quantize(result)
+        Self::finish_quantize(result, config.use_background && background.is_some())
     }
 
     fn reset(&mut self) {
