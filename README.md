@@ -127,9 +127,10 @@ the pieces a service handling untrusted GIF uploads needs:
   via the [`enough`](https://crates.io/crates/enough) `Stop` trait.
 - **Error tracing** — every error carries its `file:line` capture site (via
   [`whereat`](https://crates.io/crates/whereat)) for structured production logs.
-- **Quantized encoding** — pluggable palette quantizers with frame differencing and
-  shared-palette modes for small animated output, plus an automatic byte-exact fast path for
-  grayscale content.
+- **Quantized encoding** — pluggable palette quantizers with post-quantization
+  canvas diffing, temporal dithering stabilization, automatic scene-cut detection,
+  and shared-palette modes for small animated output, plus an automatic byte-exact
+  fast path for grayscale content.
 
 ## Encoding and quantizers
 

@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-20
+
+### Changed
+
+- Upgrade `zenquant` to `0.2.1` and integrate `TemporalRemapper` for temporal
+  dithering stability across animated frames, plus streaming and buffered
+  `SceneDetector` palette resets on scene cuts.
+- Compute GIF frame transparency masks and delta bounding boxes against the
+  actual post-quantization rendered canvas instead of pre-quantization source
+  pixels, removing the full-bbox transparency bailout so unchanged pixels inside
+  large moving regions stay transparent.
+- Evaluate `palette_error_threshold` relative to the shared palette's baseline
+  RMSE (capped at 32.0) instead of raw error, preventing unnecessary per-frame
+  palette churn on high-contrast scenes while still catching genuine scene cuts.
+- Reserve a transparent palette slot for shared-palette animation across all
+  quantizer backends (`zenquant`, `imagequant`, `quantizr`, `quantette`,
+  `color_quant`), ensuring frame differencing can always mask unchanged pixels.
+
+### Fixed
+
+- Prevent slow-fade color drift under `lossy_tolerance > 0` by evaluating
+  temporal lock decisions against the actual rendered canvas rather than the
+  previous raw source frame.
+
 ## [0.9.0] - 2026-12-19
 
 ### Added
