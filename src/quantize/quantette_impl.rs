@@ -149,7 +149,9 @@ impl QuantizerTrait for QuantetteQuantizer {
         // (unchanged pixels are encoded as transparent); source transparency
         // needs one regardless (sweep issue #14).
         let needs_transparent = config.use_background
-            && (frames.len() > 1 || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
+            && (frames.len() > 1
+                || config.force_transparent
+                || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
 
         let mut all_srgb: Vec<Srgb<u8>> = Vec::new();
         for &idx in &sample_indices {
@@ -198,8 +200,8 @@ impl QuantizerTrait for QuantetteQuantizer {
         pixels: &[Rgba],
         _width: u16,
         _height: u16,
-        _background: Option<&[Rgba]>,
-        _config: &QuantizeConfig,
+        background: Option<&[Rgba]>,
+        config: &QuantizeConfig,
     ) -> Result<QuantizedFrame> {
         let palette_bytes = self.shared_palette.as_ref().ok_or_else(|| {
             at!(GifError::QuantizationFailed {
@@ -245,7 +247,13 @@ impl QuantizerTrait for QuantetteQuantizer {
         Ok(QuantizedFrame {
             palette: palette_bytes.clone(),
             pixels: indices,
-            transparent_index: used_transparent.then_some(slot).flatten(),
+            transparent_index: if used_transparent
+                || (config.use_background && background.is_some())
+            {
+                slot
+            } else {
+                None
+            },
         })
     }
 

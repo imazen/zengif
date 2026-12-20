@@ -17,6 +17,9 @@ pub struct QuantizrQuantizer {
     /// Contains the VP-tree for nearest-color search.
     /// Reusing this across frames avoids re-quantizing each frame.
     cached_result: Option<quantizr::QuantizeResult>,
+    /// Reserved transparent slot for multi-frame shared palettes when the source
+    /// frames themselves had no transparent pixels.
+    shared_transparent_index: Option<u8>,
 }
 
 impl QuantizrQuantizer {
@@ -25,6 +28,7 @@ impl QuantizrQuantizer {
         Self {
             shared_palette: None,
             cached_result: None,
+            shared_transparent_index: None,
         }
     }
 
@@ -137,12 +141,18 @@ impl QuantizerTrait for QuantizrQuantizer {
             histogram.add_image(&image);
         }
 
+        let needs_transparent = config.use_background
+            && (frames.len() > 1
+                || config.force_transparent
+                || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
         let mut options = Options::default();
-        options.set_max_colors(256).map_err(|_| {
-            at!(GifError::QuantizationFailed {
-                message: "invalid max colors"
-            })
-        })?;
+        options
+            .set_max_colors(if needs_transparent { 255 } else { 256 })
+            .map_err(|_| {
+                at!(GifError::QuantizationFailed {
+                    message: "invalid max colors"
+                })
+            })?;
 
         let mut result = QuantizeResult::quantize_histogram(&histogram, &options);
 
@@ -154,10 +164,17 @@ impl QuantizerTrait for QuantizrQuantizer {
         })?;
 
         let palette = result.get_palette();
-        let palette_bytes = Self::palette_to_bytes(palette);
+        let mut palette_bytes = Self::palette_to_bytes(palette);
+        let mut transparent_index = Self::find_transparent_index(palette);
+        if needs_transparent && transparent_index.is_none() && palette_bytes.len() / 3 < 256 {
+            let slot = (palette_bytes.len() / 3) as u8;
+            palette_bytes.extend_from_slice(&[0, 0, 0]);
+            transparent_index = Some(slot);
+        }
 
         self.shared_palette = Some(palette_bytes.clone());
         self.cached_result = Some(result);
+        self.shared_transparent_index = transparent_index;
 
         Ok(palette_bytes)
     }
@@ -208,22 +225,13 @@ impl QuantizerTrait for QuantizrQuantizer {
         })?;
 
         let palette = result.get_palette();
-        let transparent_index = Self::find_transparent_index(palette);
+        let transparent_index = self
+            .shared_transparent_index
+            .or_else(|| Self::find_transparent_index(palette));
 
-        // Fix for shared palette + frame differencing:
-        // The shared palette is built from original frames (no transparent pixels),
-        // so it may not have a transparent entry. Frame-diffed pixels mark unchanged
-        // areas as Rgba::TRANSPARENT. Without this fix, the remapper maps them to
-        // the nearest color (usually black/dark gray) instead of keeping them
-        // transparent, causing visual artifacts on playback.
-        //
-        // Only remap if we have a valid transparent palette entry. If no
-        // transparent entry exists, skip remapping — pixels get their nearest
-        // quantized color, which is acceptable degradation. Using an out-of-range
-        // index (like 255 for a palette with <256 entries) would be worse.
         if let Some(ti) = transparent_index {
             for (i, p) in pixels.iter().enumerate() {
-                if p.a == 0 {
+                if p.a < 128 {
                     indexed[i] = ti;
                 }
             }
@@ -239,6 +247,7 @@ impl QuantizerTrait for QuantizrQuantizer {
     fn reset(&mut self) {
         self.shared_palette = None;
         self.cached_result = None;
+        self.shared_transparent_index = None;
     }
 }
 

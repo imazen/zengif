@@ -26,6 +26,10 @@ pub struct ZenquantQuantizer {
     max_colors: u16,
     /// Cached QuantizeResult for shared palette mode.
     cached_result: Option<zenquant::QuantizeResult>,
+    /// Cached flat RGB palette bytes corresponding to `cached_result`.
+    cached_palette: Vec<u8>,
+    /// Stateful temporal remapper + `(quality, dithering_bits, lossy_tolerance)` key.
+    temporal_remapper: Option<(zenquant::TemporalRemapper, (u8, u32, u8))>,
 }
 
 impl ZenquantQuantizer {
@@ -39,6 +43,21 @@ impl ZenquantQuantizer {
             sample_cap,
             max_colors,
             cached_result: None,
+            cached_palette: Vec::new(),
+            temporal_remapper: None,
+        }
+    }
+
+    fn temporal_tolerance(config: &QuantizeConfig) -> f32 {
+        if config.lossy_tolerance > 0 {
+            (f32::from(config.lossy_tolerance) / 255.0).clamp(0.005, 0.15)
+        } else if config.quality >= 98 {
+            // Lossless / exact intent: lock only identical pixels (kills dither
+            // cascade shimmer on static regions with zero color-change tolerance).
+            0.0
+        } else {
+            // Default imperceptible OKLab sensor-noise lock (~1.3/255 sRGB).
+            0.005
         }
     }
 
@@ -117,10 +136,13 @@ impl ZenquantQuantizer {
             stop,
         )
         .map_err(|error| Self::map_zq_err(error, "zenquant quantization failed"))?;
-        Self::finish_quantize(result)
+        Self::finish_quantize(result, false)
     }
 
-    fn finish_quantize(result: zenquant::QuantizeResult) -> Result<QuantizedFrame> {
+    fn finish_quantize(
+        result: zenquant::QuantizeResult,
+        keep_reserved_transparent: bool,
+    ) -> Result<QuantizedFrame> {
         let indices = result.indices();
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(indices.len()).map_err(|_| {
@@ -129,9 +151,13 @@ impl ZenquantQuantizer {
             })
         })?;
         pixels.extend_from_slice(indices);
-        let transparent_index = result
-            .transparent_index()
-            .filter(|index| pixels.contains(index));
+        let transparent_index = if keep_reserved_transparent {
+            result.transparent_index()
+        } else {
+            result
+                .transparent_index()
+                .filter(|index| pixels.contains(index))
+        };
         Ok(QuantizedFrame {
             palette: Self::palette_to_bytes(&result),
             pixels,
@@ -185,6 +211,9 @@ impl QuantizerTrait for ZenquantQuantizer {
     ) -> Result<QuantizedFrame> {
         let zq_config = self.make_config(config);
         let zq_pixels = Self::binary_pixels(pixels, stop)?;
+        if let Some((remapper, _)) = &mut self.temporal_remapper {
+            remapper.reset();
+        }
 
         Self::quantize_binary(&zq_pixels, width, height, &zq_config, stop)
     }
@@ -220,7 +249,10 @@ impl QuantizerTrait for ZenquantQuantizer {
         // Frame differencing needs a transparent entry even when all the
         // sampled frames are opaque. Let the quantizer reserve that entry.
         let transparent = [zenquant::RGBA::new(0, 0, 0, 0)];
-        if config.use_background && frames.len() > 1 && !img_refs.is_empty() {
+        if config.use_background
+            && (frames.len() > 1 || config.force_transparent)
+            && !img_refs.is_empty()
+        {
             img_refs.push(zenquant::ImgRef::new(&transparent, 1, 1));
         }
 
@@ -228,7 +260,17 @@ impl QuantizerTrait for ZenquantQuantizer {
         let result = zenquant::build_palette_rgba_with_stop(&img_refs, &zq_config, stop)
             .map_err(|error| Self::map_zq_err(error, "zenquant palette building failed"))?;
         let palette_bytes = Self::palette_to_bytes(&result);
+        let cfg_key = (
+            config.quality,
+            config.dithering.to_bits(),
+            config.lossy_tolerance,
+        );
+        let remapper = result
+            .temporal_remapper(&zq_config)
+            .with_tolerance(Self::temporal_tolerance(config));
         self.cached_result = Some(result);
+        self.cached_palette = palette_bytes.clone();
+        self.temporal_remapper = Some((remapper, cfg_key));
 
         Ok(palette_bytes)
     }
@@ -256,27 +298,42 @@ impl QuantizerTrait for ZenquantQuantizer {
         pixels: &[Rgba],
         width: u16,
         height: u16,
-        _background: Option<&[Rgba]>,
+        background: Option<&[Rgba]>,
         config: &QuantizeConfig,
         stop: &dyn Stop,
     ) -> Result<QuantizedFrame> {
-        let cached = self.cached_result.as_ref().ok_or_else(|| {
-            at!(GifError::QuantizationFailed {
-                message: "no shared palette - call build_shared_palette first"
-            })
-        })?;
+        let cfg_key = (
+            config.quality,
+            config.dithering.to_bits(),
+            config.lossy_tolerance,
+        );
+        let needs_rebuild = match &self.temporal_remapper {
+            Some((_, key)) => *key != cfg_key,
+            None => true,
+        };
+        if needs_rebuild {
+            let cached = self.cached_result.as_ref().ok_or_else(|| {
+                at!(GifError::QuantizationFailed {
+                    message: "no shared palette - call build_shared_palette first"
+                })
+            })?;
+            let zq_config = self.make_config(config);
+            let remapper = cached
+                .temporal_remapper(&zq_config)
+                .with_tolerance(Self::temporal_tolerance(config));
+            self.temporal_remapper = Some((remapper, cfg_key));
+        }
 
-        let zq_config = self.make_config(config);
         let zq_pixels = Self::binary_pixels(pixels, stop)?;
+        let remapper = &mut self.temporal_remapper.as_mut().unwrap().0;
 
-        let result = match cached.remap_rgba_with_stop(
+        let indices = match remapper.remap_rgba_with_stop(
             &zq_pixels,
-            width as usize,
-            height as usize,
-            &zq_config,
+            usize::from(width),
+            usize::from(height),
             stop,
         ) {
-            Ok(result) => result,
+            Ok(indices) => indices,
             Err(error)
                 if matches!(
                     error.error(),
@@ -284,18 +341,35 @@ impl QuantizerTrait for ZenquantQuantizer {
                         | zenquant::QuantizeError::NoTransparentColor
                 ) =>
             {
-                // The shared palette cannot represent this frame. Encode it
-                // independently so the encoder can use a local color table.
+                // The shared palette cannot represent this frame. Reset temporal
+                // lock so the next shared-palette frame does not anchor across a
+                // local-palette frame, and encode independently.
+                remapper.reset();
+                let zq_config = self.make_config(config);
                 return Self::quantize_binary(&zq_pixels, width, height, &zq_config, stop);
             }
             Err(error) => return Err(Self::map_zq_err(error, "zenquant remapping failed")),
         };
 
-        Self::finish_quantize(result)
+        let keep_reserved_transparent = config.use_background && background.is_some();
+        let transparent_index = if keep_reserved_transparent {
+            remapper.transparent_index()
+        } else {
+            remapper
+                .transparent_index()
+                .filter(|index| indices.contains(index))
+        };
+        Ok(QuantizedFrame {
+            palette: self.cached_palette.clone(),
+            pixels: indices,
+            transparent_index,
+        })
     }
 
     fn reset(&mut self) {
         self.cached_result = None;
+        self.cached_palette.clear();
+        self.temporal_remapper = None;
     }
 }
 
@@ -524,6 +598,60 @@ mod tests {
 
         quantizer.reset();
         assert!(quantizer.cached_result.is_none());
+        assert!(quantizer.temporal_remapper.is_none());
+    }
+
+    #[test]
+    fn zenquant_shared_palette_locks_static_dithered_region() {
+        let (w, h) = (64usize, 64usize);
+        let make = |box_y: usize| -> Vec<Rgba> {
+            let mut px = Vec::with_capacity(w * h);
+            for y in 0..h {
+                for x in 0..w {
+                    if x < 12 && y >= box_y && y < box_y + 12 {
+                        px.push(Rgba::rgb(250, 220, 40));
+                    } else {
+                        px.push(Rgba::rgb((40 + x * 2) as u8, (60 + y * 2) as u8, 140));
+                    }
+                }
+            }
+            px
+        };
+        let f0 = make(4);
+        let f1 = make(28);
+        let mut quantizer = ZenquantQuantizer::with_settings(None, 16);
+        let config = QuantizeConfig::default();
+        quantizer
+            .build_shared_palette(
+                &[&f0, &f1],
+                w as u16,
+                h as u16,
+                &config,
+                &enough::Unstoppable,
+            )
+            .unwrap();
+        let q0 = quantizer
+            .quantize_frame_with_palette(&f0, w as u16, h as u16, None, &config)
+            .unwrap();
+        let q1 = quantizer
+            .quantize_frame_with_palette(&f1, w as u16, h as u16, Some(&f0), &config)
+            .unwrap();
+        let mut flipped = 0usize;
+        for y in 0..h {
+            for x in 16..w {
+                if q0.pixels[y * w + x] != q1.pixels[y * w + x] {
+                    flipped += 1;
+                }
+            }
+        }
+        assert_eq!(
+            flipped, 0,
+            "static dithered background should lock with zero shimmer"
+        );
+        assert!(
+            q1.transparent_index.is_some(),
+            "shared palette must expose reserved transparent index when background is present"
+        );
     }
 }
 
