@@ -193,16 +193,27 @@ fn full_range_gray_survives_midstream_byte_cap_flush() {
 #[test]
 fn fast_path_gated_off_below_quality_100() {
     // The exact gray fast path is reserved for lossless intent (quality 100).
-    // Below that, the configured quantizer runs instead — so the output differs
-    // from the q100 fast-path bytes, and the q100 path alone produces the exact
-    // ascending 256-gray palette.
-    let frame = full_range_gray_frame(0);
+    // Below that, the configured quantizer runs instead.
+    //
+    // Include all 256 gray levels plus 16 extra pixels of gray 200 and encode
+    // with `shared_palette(false)`:
+    // - At q100, the exact gray fast path always emits the strictly ascending
+    //   `[0..=255]` palette (`pal[0] == 0`).
+    // - At q80, the configured quantizer runs (zenquant frequency-reorders gray
+    //   200 to index 0; other backends quantize non-identically), so the encoded
+    //   output differs from q100 even when the quantizer is lossless on <=256 colors.
+    let mut pixels: Vec<Rgba> = (0..256u16).map(|v| gray(v as u8)).collect();
+    pixels.extend(std::iter::repeat_n(gray(200), 16));
+    let frame = FrameInput::new(16, 17, 0, pixels);
     let at = |q: u8| {
         encode_gif(
             vec![frame.clone()],
             16,
-            16,
-            EncoderConfig::new().quality(q).repeat(Repeat::Once),
+            17,
+            EncoderConfig::new()
+                .quality(q)
+                .shared_palette(false)
+                .repeat(Repeat::Once),
             Limits::default(),
             &Unstoppable,
         )

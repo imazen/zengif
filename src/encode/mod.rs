@@ -1579,4 +1579,18 @@ mod tests {
             "all Scene 2 frames should share the same local scene palette"
         );
     }
+
+    #[cfg(any(
+        feature = "zenquant",
+        feature = "quantette",
+        feature = "imagequant",
+        feature = "quantizr",
+        feature = "color_quant"
+    ))]
+    #[test]
+    fn exact_gray_fast_path_only_engages_at_quality_100() {
+        assert!(EncoderConfig::new().quality(100).allows_exact_gray());
+        assert!(!EncoderConfig::new().quality(99).allows_exact_gray());
+        assert!(!EncoderConfig::new().quality(80).allows_exact_gray());
+    }
 }
