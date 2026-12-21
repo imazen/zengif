@@ -690,6 +690,10 @@ impl zencodec::encode::EncoderConfig for GifEncoderConfig {
             quantizer,
         );
 
+        // Parallel GIF quantization retains allocator pages across palette
+        // construction and row encoding.
+        const PARALLEL_QUANTIZER_PAGE_ALLOWANCE: u64 = 8 << 20;
+
         // heuristics models the encoder's working set (VmHWM marginal); the zencodec
         // convention (ResourceEstimate::conservative) is total peak = input buffer
         // (held during encode) + working, so add the caller's input buffer.
@@ -698,7 +702,11 @@ impl zencodec::encode::EncoderConfig for GifEncoderConfig {
             est.peak_memory_bytes.saturating_add(input),
             est.time_ms as u64,
         )
-        .with_peak_memory_bytes_max(est.peak_memory_bytes_max.saturating_add(input))
+        .with_peak_memory_bytes_max(
+            est.peak_memory_bytes_max
+                .saturating_add(input)
+                .saturating_add(PARALLEL_QUANTIZER_PAGE_ALLOWANCE),
+        )
         .with_threading(ThreadingInformation::SERIAL)
         .at_cores(compute.cores())
     }
@@ -1443,6 +1451,7 @@ impl zencodec::decode::DecoderConfig for GifDecoderConfig {
             limits: None,
             policy: None,
             start_frame_index: 0,
+            orientation: zencodec::OrientationHint::Preserve,
         }
     }
 }
@@ -1457,6 +1466,7 @@ pub struct GifDecodeJob {
     limits: Option<ResourceLimits>,
     policy: Option<zencodec::decode::DecodePolicy>,
     start_frame_index: u32,
+    orientation: zencodec::OrientationHint,
 }
 
 impl GifDecodeJob {
@@ -1557,6 +1567,11 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         Ok(())
     }
 
+    fn with_orientation(mut self, hint: zencodec::OrientationHint) -> Self {
+        self.orientation = hint;
+        self
+    }
+
     fn with_start_frame_index(mut self, index: u32) -> Self {
         self.start_frame_index = index;
         self
@@ -1575,7 +1590,9 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
 
         let decoder = SliceDecoder::new(data, gif_limits, stop).map_err(CodecError::of)?;
 
-        let (width, height) = (decoder.width().into(), decoder.height().into());
+        let resolved = resolve_orientation(self.orientation);
+        let (width, height) =
+            resolved.output_dimensions(decoder.width().into(), decoder.height().into());
 
         let has_alpha = probe.as_ref().is_none_or(|p| p.has_transparency);
 
@@ -1610,7 +1627,9 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
 
         let mut decoder = SliceDecoder::new(data, gif_limits, stop).map_err(CodecError::of)?;
 
-        let (width, height) = (decoder.width().into(), decoder.height().into());
+        let resolved = resolve_orientation(self.orientation);
+        let (width, height) =
+            resolved.output_dimensions(decoder.width().into(), decoder.height().into());
 
         let has_alpha = probe.as_ref().is_none_or(|p| p.has_transparency);
 
@@ -1695,9 +1714,15 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         let stop: &dyn enough::Stop = &self.pulse;
         let has_alpha = optional_probe(data, &gif_limits, stop)?.is_none_or(|p| p.has_transparency);
         let decoder = SliceDecoder::new(data, gif_limits, stop).map_err(CodecError::of)?;
-        let (width, height) = (decoder.width().into(), decoder.height().into());
+        let resolved = resolve_orientation(self.orientation);
+        let (width, height) =
+            resolved.output_dimensions(decoder.width().into(), decoder.height().into());
 
-        Ok(OutputInfo::full_decode(width, height, PixelFormat::RGBA8_SRGB).with_alpha(has_alpha))
+        Ok(
+            OutputInfo::full_decode(width, height, PixelFormat::RGBA8_SRGB)
+                .with_alpha(has_alpha)
+                .with_orientation_applied(resolved),
+        )
     }
 
     fn decoder(
@@ -1709,6 +1734,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
             config: self.config,
             pulse: self.pulse,
             limits: self.limits,
+            orientation: self.orientation,
             data,
             preferences: GifPreferences::new(preferred),
         })
@@ -1757,7 +1783,9 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         let has_interlacing = probe.as_ref().is_some_and(|p| p.has_interlacing);
         let decoder = SliceDecoder::with_owned_stop(data.into_owned(), limits, owned_stop)
             .map_err(CodecError::of)?;
-        let (width, height) = (decoder.width().into(), decoder.height().into());
+        let resolved = resolve_orientation(self.orientation);
+        let (width, height) =
+            resolved.output_dimensions(decoder.width().into(), decoder.height().into());
         let shared_info = Arc::new(
             ImageInfo::new(width, height, ImageFormat::Gif)
                 .with_alpha(has_alpha)
@@ -1789,6 +1817,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
             frame_index: 0,
             start_frame_index: self.start_frame_index,
             preferences: GifPreferences::new(preferred),
+            orientation: resolved,
         })
     }
 
@@ -1800,9 +1829,13 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
         zencodec::decode::BoxedError,
     > {
         let limits = self.build_limits();
+        let orientation = resolve_orientation(self.orientation);
         Ok(zencodec::decode::erase_incremental(
             zencodec::decode::FusedIncrementalDecoder::new(incremental::IncrementalGif::new(
-                limits, self.pulse, preferred,
+                limits,
+                self.pulse,
+                preferred,
+                orientation,
             )),
         ))
     }
@@ -1815,6 +1848,7 @@ pub struct GifDecoder<'a> {
     config: GifDecoderConfig,
     pulse: zencodec::SharedPulse,
     limits: Option<ResourceLimits>,
+    orientation: zencodec::OrientationHint,
     data: Cow<'a, [u8]>,
     preferences: GifPreferences,
 }
@@ -1931,6 +1965,7 @@ impl zencodec::decode::Decode for GifDecoder<'_> {
         }
 
         let limits = self.build_limits();
+        let max_memory = limits.max_memory;
         let stop: &dyn enough::Stop = &self.pulse;
         // Bounded probe with the same limits + stop as the decode that
         // follows. Without this, a 100 MB descriptor flood reaches probe()
@@ -1938,8 +1973,6 @@ impl zencodec::decode::Decode for GifDecoder<'_> {
         // limits don't gate the probe walk.
         let source_probe = optional_probe(&self.data, &limits, stop)?;
         let mut decoder = SliceDecoder::new(self.data, limits, stop).map_err(CodecError::of)?;
-
-        let (width, height) = (decoder.width().into(), decoder.height().into());
 
         let buf = decoder
             .take_next_canvas()
@@ -1951,6 +1984,29 @@ impl zencodec::decode::Decode for GifDecoder<'_> {
 
         let has_alpha = source_probe.as_ref().is_none_or(|p| p.has_transparency);
         let has_interlacing = source_probe.as_ref().is_some_and(|p| p.has_interlacing);
+
+        let buf = convert_decoded_format(buf, format);
+        let resolved = resolve_orientation(self.orientation);
+        let buf = if resolved.is_identity() {
+            buf
+        } else {
+            let bpp = buf.format().layout().bytes_per_pixel() as u64;
+            let needed = u64::from(buf.width())
+                .saturating_mul(u64::from(buf.height()))
+                .saturating_mul(bpp)
+                .saturating_mul(2);
+            if let Some(limit) = max_memory
+                && needed > limit
+            {
+                return Err(GifError::MemoryLimitExceeded {
+                    current: needed,
+                    limit,
+                }
+                .into());
+            }
+            orient_pixel_buf(buf, resolved, stop)?
+        };
+        let (width, height) = (buf.width(), buf.height());
 
         let info = ImageInfo::new(width, height, ImageFormat::Gif)
             .with_alpha(has_alpha)
@@ -1965,14 +2021,65 @@ impl zencodec::decode::Decode for GifDecoder<'_> {
                 ImageSequence::Single
             });
 
-        let buf = convert_decoded_format(buf, format);
-
         let mut output = DecodeOutput::new(buf, info);
         if let Some(probe) = source_probe {
             output = output.with_source_encoding_details(probe);
         }
         Ok(output)
     }
+}
+
+/// Resolve the net pixel transform for a [`zencodec::OrientationHint`].
+///
+/// GIF carries no EXIF or container orientation metadata, so its intrinsic
+/// orientation is always [`zencodec::Orientation::Identity`].
+fn resolve_orientation(hint: zencodec::OrientationHint) -> zencodec::Orientation {
+    match hint {
+        zencodec::OrientationHint::Preserve | zencodec::OrientationHint::Correct => {
+            zencodec::Orientation::Identity
+        }
+        zencodec::OrientationHint::ExactTransform(t)
+        | zencodec::OrientationHint::CorrectAndTransform(t) => t,
+        _ => zencodec::Orientation::Identity,
+    }
+}
+
+/// Apply `orientation` to a packed [`PixelBuf`], checking `stop` periodically.
+pub(super) fn orient_pixel_buf(
+    buf: PixelBuf,
+    orientation: zencodec::Orientation,
+    stop: &dyn enough::Stop,
+) -> Result<PixelBuf, At<CodecError>> {
+    if orientation.is_identity() {
+        return Ok(buf);
+    }
+    let w = buf.width();
+    let h = buf.height();
+    let (ow, oh) = orientation.output_dimensions(w, h);
+    let format = buf.format().clone();
+    let bpp = format.layout().bytes_per_pixel();
+    let requested = u64::from(ow)
+        .saturating_mul(u64::from(oh))
+        .saturating_mul(bpp as u64);
+    let mut dst = PixelBuf::new_raw_zeroed(ow, oh, format)
+        .map_err(|_| GifError::AllocationFailed { requested })?;
+    let src_view = buf.as_view();
+    let (src_bytes, src_stride) = src_view.as_strided().expect("packed GIF input buffer");
+    let mut dst_view = dst.as_view_mut();
+    let (dst_bytes, dst_stride) = dst_view.as_strided_mut().expect("packed GIF output buffer");
+    for sy in 0..h {
+        if sy & 63 == 0 {
+            stop.check().map_err(GifError::Cancelled)?;
+        }
+        let src_row_start = sy as usize * src_stride;
+        for sx in 0..w {
+            let (dx, dy) = orientation.map_pixel_coordinates((sx, sy), (w, h));
+            let s = src_row_start + sx as usize * bpp;
+            let d = dy as usize * dst_stride + dx as usize * bpp;
+            dst_bytes[d..d + bpp].copy_from_slice(&src_bytes[s..s + bpp]);
+        }
+    }
+    Ok(dst)
 }
 
 // GIF's extension stores repeats after the first play. Absence means one play.
@@ -1999,6 +2106,7 @@ pub struct GifAnimationFrameDecoder {
     /// correct compositing/disposal state) but not returned to the caller.
     start_frame_index: u32,
     preferences: GifPreferences,
+    orientation: zencodec::Orientation,
 }
 
 impl GifAnimationFrameDecoder {
@@ -2108,12 +2216,44 @@ impl zencodec::decode::AnimationFrameDecoder for GifAnimationFrameDecoder {
             return Ok(None);
         };
         let format = self.preferences.for_canvas(self.decoder.canvas_pixels());
-        let view = if format == GifOutput::Rgba {
+        let view = if format == GifOutput::Rgba && self.orientation.is_identity() {
             self.decoder.canvas_view()
         } else {
-            if let Err(err) = self.convert_canvas(format) {
-                self.failed = true;
-                return Err(err);
+            if format == GifOutput::Rgba {
+                let copy = self.decoder.copy_canvas().map_err(|e| {
+                    self.failed = true;
+                    CodecError::of(e)
+                })?;
+                let stop: &dyn enough::Stop = match pulse {
+                    Some(p) => p,
+                    None => &enough::Unstoppable,
+                };
+                match orient_pixel_buf(copy, self.orientation, stop) {
+                    Ok(buf) => self.converted = Some(buf),
+                    Err(err) => {
+                        self.failed = true;
+                        return Err(err);
+                    }
+                }
+            } else {
+                if let Err(err) = self.convert_canvas(format) {
+                    self.failed = true;
+                    return Err(err);
+                }
+                if !self.orientation.is_identity() {
+                    let buf = self.converted.take().expect("GIF output buffer");
+                    let stop: &dyn enough::Stop = match pulse {
+                        Some(p) => p,
+                        None => &enough::Unstoppable,
+                    };
+                    match orient_pixel_buf(buf, self.orientation, stop) {
+                        Ok(oriented) => self.converted = Some(oriented),
+                        Err(err) => {
+                            self.failed = true;
+                            return Err(err);
+                        }
+                    }
+                }
             }
             self.converted
                 .as_ref()
@@ -2131,7 +2271,7 @@ impl zencodec::decode::AnimationFrameDecoder for GifAnimationFrameDecoder {
             return Ok(None);
         };
         let format = self.preferences.for_canvas(self.decoder.canvas_pixels());
-        let buf = if format == GifOutput::Rgba {
+        let mut buf = if format == GifOutput::Rgba {
             self.decoder.copy_canvas().map_err(|e| {
                 self.failed = true;
                 CodecError::of(e)
@@ -2143,6 +2283,19 @@ impl zencodec::decode::AnimationFrameDecoder for GifAnimationFrameDecoder {
             }
             self.converted.take().expect("GIF output buffer")
         };
+        if !self.orientation.is_identity() {
+            let stop: &dyn enough::Stop = match pulse {
+                Some(p) => p,
+                None => &enough::Unstoppable,
+            };
+            buf = match orient_pixel_buf(buf, self.orientation, stop) {
+                Ok(oriented) => oriented,
+                Err(err) => {
+                    self.failed = true;
+                    return Err(err);
+                }
+            };
+        }
         Ok(Some(OwnedAnimationFrame::with_duration(
             buf, duration, index,
         )))
@@ -3476,5 +3629,116 @@ mod tests {
             err.unsupported_operation(),
             Some(&UnsupportedOperation::AnimationDecode)
         );
+    }
+
+    #[test]
+    fn estimate_encode_resources_includes_parallel_quantizer_allowance() {
+        use zencodec::encode::EncoderConfig as _;
+        use zencodec::estimate::{ComputeEnvironment, ImageCharacteristics};
+
+        let cfg = GifEncoderConfig::new();
+        let image = ImageCharacteristics::new(1024, 768, PixelFormat::RGBA8_SRGB);
+        let compute = ComputeEnvironment::default();
+        let est = cfg.estimate_encode_resources(&image, &compute);
+
+        let quantizer = crate::heuristics::QuantizerType::from_encoder_config(cfg.inner());
+        let raw = crate::heuristics::estimate_encode(1024, 768, 1, quantizer);
+        let input = image.uncompressed_frame_bytes();
+        let allowance = 8u64 << 20;
+
+        assert_eq!(
+            est.peak_memory_bytes_est().unwrap(),
+            raw.peak_memory_bytes.saturating_add(input)
+        );
+        assert_eq!(
+            est.peak_memory_bytes_max().unwrap(),
+            raw.peak_memory_bytes_max
+                .saturating_add(input)
+                .saturating_add(allowance)
+        );
+    }
+
+    #[test]
+    fn decode_job_with_orientation_handles_correct_and_exact_transform() {
+        use zencodec::decode::{Decode as _, DecodeJob as _, DecoderConfig as _};
+        use zencodec::{Orientation, OrientationHint};
+
+        // Build an asymmetric 3x2 GIF so rotations are unambiguous.
+        let pixels = vec![
+            crate::Rgba::rgb(10, 0, 0),
+            crate::Rgba::rgb(20, 0, 0),
+            crate::Rgba::rgb(30, 0, 0),
+            crate::Rgba::rgb(40, 0, 0),
+            crate::Rgba::rgb(50, 0, 0),
+            crate::Rgba::rgb(60, 0, 0),
+        ];
+        let palette = crate::Palette::from_rgba(pixels.clone());
+        let input = crate::FrameInput::with_palette(3, 2, 10, pixels, palette);
+        let gif = crate::encode_gif(
+            vec![input],
+            3,
+            2,
+            crate::EncoderConfig::new(),
+            crate::Limits::default(),
+            &enough::Unstoppable,
+        )
+        .unwrap();
+
+        // Preserve and Correct are both identity on GIF (no EXIF orientation).
+        for hint in [OrientationHint::Preserve, OrientationHint::Correct] {
+            let job = GifDecoderConfig::new().job().with_orientation(hint);
+            let probe = job.probe(&gif).unwrap();
+            assert_eq!((probe.width, probe.height), (3, 2));
+            assert_eq!(probe.orientation, Orientation::Identity);
+            let oi = job.output_info(&gif).unwrap();
+            assert_eq!((oi.width, oi.height), (3, 2));
+            assert_eq!(oi.orientation_applied, Orientation::Identity);
+            let out = job
+                .decoder(Cow::Borrowed(&gif), &[])
+                .unwrap()
+                .decode()
+                .unwrap();
+            assert_eq!((out.width(), out.height()), (3, 2));
+            assert_eq!(out.info().orientation, Orientation::Identity);
+        }
+
+        // ExactTransform(Rotate90) swaps 3x2 -> 2x3 and rotates pixel coordinates.
+        let base_bytes = GifDecoderConfig::new()
+            .job()
+            .decoder(Cow::Borrowed(&gif), &[])
+            .unwrap()
+            .decode()
+            .unwrap()
+            .pixels()
+            .as_contiguous_bytes()
+            .unwrap()
+            .to_vec();
+
+        let rot_job = GifDecoderConfig::new()
+            .job()
+            .with_orientation(OrientationHint::ExactTransform(Orientation::Rotate90));
+        let rot_probe = rot_job.probe(&gif).unwrap();
+        assert_eq!((rot_probe.width, rot_probe.height), (2, 3));
+        assert_eq!(rot_probe.orientation, Orientation::Identity);
+        let rot_oi = rot_job.output_info(&gif).unwrap();
+        assert_eq!((rot_oi.width, rot_oi.height), (2, 3));
+        assert_eq!(rot_oi.orientation_applied, Orientation::Rotate90);
+        let rot_out = rot_job
+            .decoder(Cow::Borrowed(&gif), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert_eq!((rot_out.width(), rot_out.height()), (2, 3));
+        assert_eq!(rot_out.info().orientation, Orientation::Identity);
+        let rot_bytes = rot_out.pixels().as_contiguous_bytes().unwrap();
+        // Verify each source pixel (sx, sy) landed at Rotate90.map_pixel_coordinates.
+        for sy in 0..2u32 {
+            for sx in 0..3u32 {
+                let (dx, dy) = Orientation::Rotate90.map_pixel_coordinates((sx, sy), (3, 2));
+                let s = (sy * 3 + sx) as usize * 4;
+                let d = (dy * 2 + dx) as usize * 4;
+                assert_eq!(&rot_bytes[d..d + 4], &base_bytes[s..s + 4]);
+            }
+        }
     }
 }
