@@ -136,6 +136,34 @@ fn validate_gif_output_color(
         })
 }
 
+fn effective_max_total_pixels(base: &ResourceLimits, job: Option<&ResourceLimits>) -> Option<u64> {
+    job.and_then(|l| l.max_total_pixels)
+        .or(base.max_total_pixels)
+}
+
+fn check_cumulative_pixels(
+    cumulative: u64,
+    frame_pixels: u64,
+    max_total_pixels: Option<u64>,
+) -> Result<u64, At<CodecError>> {
+    let projected = cumulative.saturating_add(frame_pixels);
+    if let Some(max) = max_total_pixels
+        && projected > max
+    {
+        return Err(at!(CodecError::from_parts(
+            Some("zengif"),
+            zencodec::ErrorCategory::Resource(zencodec::errors::ResourceError::Limits(
+                zencodec::errors::LimitKind::TotalPixels,
+            )),
+            Box::new(zencodec::LimitExceeded::TotalPixels {
+                actual: projected,
+                max,
+            }),
+        )));
+    }
+    Ok(projected)
+}
+
 fn limits_from_resource(rl: &ResourceLimits) -> Limits {
     let mut limits = Limits::default();
     if let Some(px) = rl.max_pixels {
@@ -847,9 +875,12 @@ impl zencodec::encode::EncodeJob for GifEncodeJob {
             Some(ref job_limits) => merge_resource_limits(&base, job_limits),
             None => base,
         };
+        let max_total_pixels = effective_max_total_pixels(&config.limits, self.limits.as_ref());
         Ok(GifAnimationFrameEncoder {
             config,
             gif_limits,
+            max_total_pixels,
+            cumulative_pixels: 0,
             canvas_size: self.canvas_size,
             encoder: None,
             has_frames: false,
@@ -895,6 +926,11 @@ impl GifEncoder {
             Some(job_limits) => job_limits,
             None => &self.config.limits,
         };
+        check_cumulative_pixels(
+            0,
+            u64::from(w).saturating_mul(u64::from(h)),
+            effective_max_total_pixels(&self.config.limits, self.limits.as_ref()),
+        )?;
         let estimated_mem = w as u64 * h as u64 * 4;
         if let Some(max_mem) = effective_limits.max_memory_bytes
             && estimated_mem > max_mem
@@ -1097,6 +1133,10 @@ pub struct GifAnimationFrameEncoder {
     config: GifEncoderConfig,
     /// Pre-computed zengif limits (built from config + job limits).
     gif_limits: Limits,
+    /// Cumulative animation pixel cap (`ResourceLimits::max_total_pixels`).
+    max_total_pixels: Option<u64>,
+    /// Cumulative pixels accepted across frames pushed so far.
+    cumulative_pixels: u64,
     /// Explicit canvas size (if provided before first frame).
     canvas_size: Option<(u32, u32)>,
     /// Streaming encoder — created lazily on first push_frame.
@@ -1309,6 +1349,9 @@ impl GifAnimationFrameEncoder {
             }
             .into());
         }
+        let frame_px = u64::from(pixels.width()).saturating_mul(u64::from(pixels.height()));
+        let next_total_pixels =
+            check_cumulative_pixels(self.cumulative_pixels, frame_px, self.max_total_pixels)?;
         let (rgba, w, h) = pixels_to_gif_rgba(&pixels, &stop, self.gif_limits.max_memory)?;
 
         let enc = self.ensure_encoder(w, h, None)?;
@@ -1321,6 +1364,7 @@ impl GifAnimationFrameEncoder {
         self.has_frames = true;
         self.canvas_size = Some((u32::from(w), u32::from(h)));
         self.pushed += 1;
+        self.cumulative_pixels = next_total_pixels;
         Ok(())
     }
 
@@ -1649,12 +1693,18 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
 
         let has_alpha = probe.as_ref().is_none_or(|p| p.has_transparency);
 
+        let max_total_pixels =
+            effective_max_total_pixels(&self.config.limits, self.limits.as_ref());
+        let frame_px = u64::from(decoder.width()).saturating_mul(u64::from(decoder.height()));
+        let mut cumulative_pixels = 0u64;
         let mut frame_count = 0u32;
         while decoder
             .advance_composited_frame()
             .map_err(CodecError::of)?
             .is_some()
         {
+            cumulative_pixels =
+                check_cumulative_pixels(cumulative_pixels, frame_px, max_total_pixels)?;
             frame_count += 1;
         }
 
@@ -1816,6 +1866,8 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
                     ImageSequence::Single
                 }),
         );
+        let max_total_pixels =
+            effective_max_total_pixels(&self.config.limits, self.limits.as_ref());
         Ok(GifAnimationFrameDecoder {
             decoder,
             failed: false,
@@ -1834,6 +1886,8 @@ impl<'a> zencodec::decode::DecodeJob<'a> for GifDecodeJob {
             start_frame_index: self.start_frame_index,
             preferences: GifPreferences::new(preferred),
             orientation: resolved,
+            max_total_pixels,
+            cumulative_pixels: 0,
         })
     }
 
@@ -1978,7 +2032,14 @@ impl zencodec::decode::Decode for GifDecoder<'_> {
         // before any limit check applies, since the surrounding Decoder's
         // limits don't gate the probe walk.
         let source_probe = optional_probe(&self.data, &limits, stop)?;
+        let max_total_pixels =
+            effective_max_total_pixels(&self.config.limits, self.limits.as_ref());
         let mut decoder = SliceDecoder::new(self.data, limits, stop).map_err(CodecError::of)?;
+        check_cumulative_pixels(
+            0,
+            u64::from(decoder.width()).saturating_mul(u64::from(decoder.height())),
+            max_total_pixels,
+        )?;
 
         let buf = decoder
             .take_next_canvas()
@@ -2113,6 +2174,10 @@ pub struct GifAnimationFrameDecoder {
     start_frame_index: u32,
     preferences: GifPreferences,
     orientation: zencodec::Orientation,
+    /// Cumulative animation pixel cap (`ResourceLimits::max_total_pixels`).
+    max_total_pixels: Option<u64>,
+    /// Cumulative decoded pixels accounted across animation frames so far.
+    cumulative_pixels: u64,
 }
 
 impl GifAnimationFrameDecoder {
@@ -2127,6 +2192,11 @@ impl GifAnimationFrameDecoder {
             .into());
         }
         self.failed = true;
+        let frame_px =
+            u64::from(self.decoder.width()).saturating_mul(u64::from(self.decoder.height()));
+        if self.cumulative_pixels == 0 {
+            check_cumulative_pixels(0, frame_px, self.max_total_pixels)?;
+        }
         loop {
             if let Some(pulse) = pulse {
                 enough::Stop::check(pulse).map_err(GifError::Cancelled)?;
@@ -2140,6 +2210,8 @@ impl GifAnimationFrameDecoder {
                 self.failed = false;
                 return Ok(None);
             };
+            self.cumulative_pixels =
+                check_cumulative_pixels(self.cumulative_pixels, frame_px, self.max_total_pixels)?;
             let index = self.frame_index;
             self.frame_index += 1;
             if index >= self.start_frame_index {
@@ -3748,5 +3820,116 @@ mod tests {
                 assert_eq!(&rot_bytes[d..d + 4], &base_bytes[s..s + 4]);
             }
         }
+    }
+
+    #[test]
+    fn max_total_pixels_enforced_on_animation_decode_encode_and_probe_full() {
+        use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecoderConfig};
+        use zencodec::encode::{AnimationFrameEncoder, EncodeJob, EncoderConfig};
+        use zencodec::{ErrorCategory, LimitExceeded, ResourceLimits};
+
+        // 3 frames of 4x4 = 16 px/frame, 48 cumulative pixels.
+        let mut frame_pixels = [0u8; 4 * 4 * 4];
+        for px in frame_pixels.as_chunks_mut::<4>().0 {
+            *px = [20, 40, 60, 255];
+        }
+        let view = PixelView::from_bytes(&frame_pixels, 4, 4, PixelFormat::RGBA8_SRGB).unwrap();
+
+        // 1. Animation encode with max_total_pixels = 32 rejects the 3rd frame
+        //    with typed LimitExceeded::TotalPixels.
+        let tight = ResourceLimits::none().with_max_total_pixels(32);
+        let mut enc_tight = GifEncoderConfig::new()
+            .job()
+            .with_limits(tight)
+            .animation_frame_encoder()
+            .unwrap();
+        enc_tight
+            .push_frame(view.clone(), FrameDuration::from_millis(100), None)
+            .unwrap();
+        enc_tight
+            .push_frame(view.clone(), FrameDuration::from_millis(100), None)
+            .unwrap();
+        let err = enc_tight
+            .push_frame(view.clone(), FrameDuration::from_millis(100), None)
+            .expect_err("3rd frame must exceed max_total_pixels=32");
+        assert_eq!(
+            err.error().category(),
+            ErrorCategory::Resource(zencodec::errors::ResourceError::Limits(
+                zencodec::errors::LimitKind::TotalPixels,
+            ))
+        );
+        assert!(matches!(
+            std::error::Error::source(err.error()).and_then(|s| s.downcast_ref::<LimitExceeded>()),
+            Some(LimitExceeded::TotalPixels {
+                actual: 48,
+                max: 32
+            })
+        ));
+
+        // 2. Animation encode at exact boundary (48 pixels) succeeds.
+        let exact = ResourceLimits::none().with_max_total_pixels(48);
+        let mut enc_ok = GifEncoderConfig::new()
+            .job()
+            .with_limits(exact)
+            .animation_frame_encoder()
+            .unwrap();
+        for _ in 0..3 {
+            enc_ok
+                .push_frame(view.clone(), FrameDuration::from_millis(100), None)
+                .unwrap();
+        }
+        let encoded = enc_ok.finish(None).unwrap().into_vec();
+
+        // 3. Animation decode with max_total_pixels = 32 rejects the 3rd frame.
+        let mut dec_tight = GifDecoderConfig::new()
+            .job()
+            .with_limits(tight)
+            .animation_frame_decoder(Cow::Borrowed(&encoded), &[])
+            .unwrap();
+        assert!(dec_tight.render_next_frame(None).unwrap().is_some());
+        assert!(dec_tight.render_next_frame(None).unwrap().is_some());
+        let err = dec_tight
+            .render_next_frame(None)
+            .expect_err("3rd decoded frame must exceed max_total_pixels=32");
+        assert!(matches!(
+            std::error::Error::source(err.error()).and_then(|s| s.downcast_ref::<LimitExceeded>()),
+            Some(LimitExceeded::TotalPixels {
+                actual: 48,
+                max: 32
+            })
+        ));
+
+        // 4. probe_full enforces max_total_pixels = 32 and accepts exact = 48.
+        let err_probe = GifDecoderConfig::new()
+            .job()
+            .with_limits(tight)
+            .probe_full(&encoded)
+            .expect_err("probe_full must enforce max_total_pixels=32");
+        assert!(matches!(
+            std::error::Error::source(err_probe.error())
+                .and_then(|s| s.downcast_ref::<LimitExceeded>()),
+            Some(LimitExceeded::TotalPixels {
+                actual: 48,
+                max: 32
+            })
+        ));
+        let info_ok = GifDecoderConfig::new()
+            .job()
+            .with_limits(exact)
+            .probe_full(&encoded)
+            .unwrap();
+        assert_eq!((info_ok.width, info_ok.height), (4, 4));
+
+        // 5. Animation decode at exact boundary (48 pixels) yields all 3 frames.
+        let mut dec_ok = GifDecoderConfig::new()
+            .job()
+            .with_limits(exact)
+            .animation_frame_decoder(Cow::Borrowed(&encoded), &[])
+            .unwrap();
+        let mut count = 0;
+        while dec_ok.render_next_frame(None).unwrap().is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 3);
     }
 }
