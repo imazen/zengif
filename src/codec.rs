@@ -3823,8 +3823,77 @@ mod tests {
     }
 
     #[test]
-    fn max_total_pixels_enforced_on_animation_decode_encode_and_probe_full() {
+    fn max_total_pixels_enforced_on_animation_decode_and_probe_full() {
         use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecoderConfig};
+        use zencodec::{ErrorCategory, LimitExceeded, ResourceLimits};
+
+        // build_multi_frame_gif produces 3 frames of 1x1 = 1 px/frame (3 cumulative px).
+        let encoded = build_multi_frame_gif(3, false);
+        let tight = ResourceLimits::none().with_max_total_pixels(2);
+        let exact = ResourceLimits::none().with_max_total_pixels(3);
+
+        // 1. Animation decode with max_total_pixels = 2 rejects the 3rd frame.
+        let mut dec_tight = GifDecoderConfig::new()
+            .job()
+            .with_limits(tight)
+            .animation_frame_decoder(Cow::Borrowed(&encoded), &[])
+            .unwrap();
+        assert!(dec_tight.render_next_frame(None).unwrap().is_some());
+        assert!(dec_tight.render_next_frame(None).unwrap().is_some());
+        let err = dec_tight
+            .render_next_frame(None)
+            .expect_err("3rd decoded frame must exceed max_total_pixels=2");
+        assert_eq!(
+            err.error().category(),
+            ErrorCategory::Resource(zencodec::errors::ResourceError::Limits(
+                zencodec::errors::LimitKind::TotalPixels,
+            ))
+        );
+        assert!(matches!(
+            core::error::Error::source(err.error()).and_then(|s| s.downcast_ref::<LimitExceeded>()),
+            Some(LimitExceeded::TotalPixels { actual: 3, max: 2 })
+        ));
+
+        // 2. probe_full enforces max_total_pixels = 2 and accepts exact = 3.
+        let err_probe = GifDecoderConfig::new()
+            .job()
+            .with_limits(tight)
+            .probe_full(&encoded)
+            .expect_err("probe_full must enforce max_total_pixels=2");
+        assert!(matches!(
+            core::error::Error::source(err_probe.error())
+                .and_then(|s| s.downcast_ref::<LimitExceeded>()),
+            Some(LimitExceeded::TotalPixels { actual: 3, max: 2 })
+        ));
+        let info_ok = GifDecoderConfig::new()
+            .job()
+            .with_limits(exact)
+            .probe_full(&encoded)
+            .unwrap();
+        assert_eq!((info_ok.width, info_ok.height), (1, 1));
+
+        // 3. Animation decode at exact boundary (3 pixels) yields all 3 frames.
+        let mut dec_ok = GifDecoderConfig::new()
+            .job()
+            .with_limits(exact)
+            .animation_frame_decoder(Cow::Borrowed(&encoded), &[])
+            .unwrap();
+        let mut count = 0;
+        while dec_ok.render_next_frame(None).unwrap().is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 3);
+    }
+
+    #[cfg(any(
+        feature = "zenquant",
+        feature = "quantizr",
+        feature = "quantette",
+        feature = "imagequant",
+        feature = "color_quant"
+    ))]
+    #[test]
+    fn max_total_pixels_enforced_on_animation_encode() {
         use zencodec::encode::{AnimationFrameEncoder, EncodeJob, EncoderConfig};
         use zencodec::{ErrorCategory, LimitExceeded, ResourceLimits};
 
@@ -3835,8 +3904,6 @@ mod tests {
         }
         let view = PixelView::from_bytes(&frame_pixels, 4, 4, PixelFormat::RGBA8_SRGB).unwrap();
 
-        // 1. Animation encode with max_total_pixels = 32 rejects the 3rd frame
-        //    with typed LimitExceeded::TotalPixels.
         let tight = ResourceLimits::none().with_max_total_pixels(32);
         let mut enc_tight = GifEncoderConfig::new()
             .job()
@@ -3859,14 +3926,13 @@ mod tests {
             ))
         );
         assert!(matches!(
-            std::error::Error::source(err.error()).and_then(|s| s.downcast_ref::<LimitExceeded>()),
+            core::error::Error::source(err.error()).and_then(|s| s.downcast_ref::<LimitExceeded>()),
             Some(LimitExceeded::TotalPixels {
                 actual: 48,
                 max: 32
             })
         ));
 
-        // 2. Animation encode at exact boundary (48 pixels) succeeds.
         let exact = ResourceLimits::none().with_max_total_pixels(48);
         let mut enc_ok = GifEncoderConfig::new()
             .job()
@@ -3878,58 +3944,6 @@ mod tests {
                 .push_frame(view.clone(), FrameDuration::from_millis(100), None)
                 .unwrap();
         }
-        let encoded = enc_ok.finish(None).unwrap().into_vec();
-
-        // 3. Animation decode with max_total_pixels = 32 rejects the 3rd frame.
-        let mut dec_tight = GifDecoderConfig::new()
-            .job()
-            .with_limits(tight)
-            .animation_frame_decoder(Cow::Borrowed(&encoded), &[])
-            .unwrap();
-        assert!(dec_tight.render_next_frame(None).unwrap().is_some());
-        assert!(dec_tight.render_next_frame(None).unwrap().is_some());
-        let err = dec_tight
-            .render_next_frame(None)
-            .expect_err("3rd decoded frame must exceed max_total_pixels=32");
-        assert!(matches!(
-            std::error::Error::source(err.error()).and_then(|s| s.downcast_ref::<LimitExceeded>()),
-            Some(LimitExceeded::TotalPixels {
-                actual: 48,
-                max: 32
-            })
-        ));
-
-        // 4. probe_full enforces max_total_pixels = 32 and accepts exact = 48.
-        let err_probe = GifDecoderConfig::new()
-            .job()
-            .with_limits(tight)
-            .probe_full(&encoded)
-            .expect_err("probe_full must enforce max_total_pixels=32");
-        assert!(matches!(
-            std::error::Error::source(err_probe.error())
-                .and_then(|s| s.downcast_ref::<LimitExceeded>()),
-            Some(LimitExceeded::TotalPixels {
-                actual: 48,
-                max: 32
-            })
-        ));
-        let info_ok = GifDecoderConfig::new()
-            .job()
-            .with_limits(exact)
-            .probe_full(&encoded)
-            .unwrap();
-        assert_eq!((info_ok.width, info_ok.height), (4, 4));
-
-        // 5. Animation decode at exact boundary (48 pixels) yields all 3 frames.
-        let mut dec_ok = GifDecoderConfig::new()
-            .job()
-            .with_limits(exact)
-            .animation_frame_decoder(Cow::Borrowed(&encoded), &[])
-            .unwrap();
-        let mut count = 0;
-        while dec_ok.render_next_frame(None).unwrap().is_some() {
-            count += 1;
-        }
-        assert_eq!(count, 3);
+        assert!(enc_ok.finish(None).unwrap().into_vec().starts_with(b"GIF8"));
     }
 }
