@@ -14,6 +14,15 @@ use crate::limits::Limits;
 use crate::stats::Stats;
 use crate::types::{ComposedFrame, Palette, RawFrame, Rgba};
 
+pub(crate) fn frame_overhangs(
+    (screen_width, screen_height): (u16, u16),
+    (left, top): (u16, u16),
+    (width, height): (u16, u16),
+) -> bool {
+    u32::from(left) + u32::from(width) > u32::from(screen_width)
+        || u32::from(top) + u32::from(height) > u32::from(screen_height)
+}
+
 /// Dev-only access to the palette-expansion kernels, for
 /// `benches/expand_palette.rs`.
 ///

@@ -65,9 +65,7 @@ pub enum GifError {
     // === Frame Errors ===
     /// Frame bounds exceed the logical screen.
     ///
-    /// Available for callers that enforce strict frame bounds. The decoder
-    /// checks the declared frame dimensions against its limits and clips
-    /// overhanging pixels during compositing.
+    /// Returned when the decoder uses [`crate::FrameBounds::Strict`].
     #[error(
         "frame bounds ({frame_left}, {frame_top}, {frame_width}x{frame_height}) exceed canvas size ({canvas_width}x{canvas_height})"
     )]

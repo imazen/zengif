@@ -25,8 +25,8 @@ use core::ops::Range;
 
 use enough::Stop;
 
-use crate::limits::Limits;
-use crate::screen::Screen;
+use crate::limits::{FrameBounds, Limits};
+use crate::screen::{Screen, frame_overhangs};
 use crate::stats::Stats;
 use zencodec::ImageFormat;
 use zencodec::inventory::{
@@ -724,6 +724,7 @@ fn image(
     let flags = data[pos + 9];
     let has_lct = flags & 0x80 != 0;
     let frame_pixels = u64::from(fw) * u64::from(fh);
+    let overhangs = frame_overhangs(screen, (left, top), (fw, fh));
     w.images += 1;
 
     // Frames after one the decoder rejects are never reached.
@@ -736,6 +737,8 @@ fn image(
         Some("frame count limit reached; the decoder stops before this frame")
     } else if fw == 0 || fh == 0 {
         Some("zero-sized frame; the decoder rejects it")
+    } else if overhangs && w.limits.frame_bounds == FrameBounds::Strict {
+        Some("frame outside the logical screen; strict bounds reject it")
     } else if w.limits.check_dimensions(fw, fh).is_err() {
         Some("frame dimensions or pixel count exceed the decoder's limits")
     } else if w.limits.max_memory.is_some_and(|max| {
@@ -805,10 +808,7 @@ fn image(
     if let Some(p) = problem {
         detail.push_str("; ");
         detail.push_str(p);
-    } else if reachable
-        && (u32::from(left) + u32::from(fw) > u32::from(screen.0)
-            || u32::from(top) + u32::from(fh) > u32::from(screen.1))
-    {
+    } else if reachable && overhangs {
         detail.push_str("; clipped to the logical screen during compositing");
     }
     if let Some(n) = &skipped_note {

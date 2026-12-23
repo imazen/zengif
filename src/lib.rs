@@ -181,7 +181,7 @@ pub use encode::{EncodeRequest, Encoder, EncoderConfig, PaletteStrategy, encode_
 ))]
 pub use encode::{encode_gif_shared_palette, encode_gif_with_quantizer};
 pub use error::{DecodeError, EncodeError, GifError, Result};
-pub use limits::Limits;
+pub use limits::{FrameBounds, Limits};
 #[cfg(all(feature = "std", feature = "color_quant"))]
 pub use quantize::ColorQuantQuantizer;
 #[cfg(all(feature = "std", feature = "imagequant"))]

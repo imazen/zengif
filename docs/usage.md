@@ -131,9 +131,13 @@ let limits = Limits::default()
 ```
 
 The decoder checks the logical screen and each frame's declared dimensions and
-pixel count before allocating their buffers. It clips overhanging frames to the
-logical screen during compositing. Memory, frame count and decompression ratio
-limits still apply as each frame is read.
+pixel count before allocating their buffers. By default it clips overhanging
+frames to the logical screen. Call
+`Limits::default().with_frame_bounds(FrameBounds::Strict)` for native decoding
+or `GifDecoderConfig::new().with_frame_bounds(FrameBounds::Strict)` for zencodec
+to reject overhanging frames when decoding reaches them. Header and output info
+probes report the logical screen size. Use `GifDecoderConfig::probe_full` to
+validate the full animation.
 
 `Limits::none()` opts out of all bounds — **only for trusted inputs.** Never hand
 `Limits::none()` to data you didn't produce.

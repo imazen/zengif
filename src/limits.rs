@@ -6,6 +6,17 @@
 use crate::error::{GifError, Result};
 use whereat::at;
 
+/// How the decoder handles frame rectangles outside the logical screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrameBounds {
+    /// Clip overhanging pixels to the logical screen during compositing.
+    #[default]
+    Clip,
+    /// Reject overhanging frames with [`GifError::InvalidFrameBounds`].
+    Strict,
+}
+
 /// Configuration for decode/encode limits.
 ///
 /// All limits are optional; `None` means unlimited.
@@ -59,6 +70,8 @@ pub struct Limits {
     /// Checked after encoding completes.
     pub max_output_bytes: Option<u64>,
 
+    pub(crate) frame_bounds: FrameBounds,
+
     /// Per-site allocation-fallibility preference for the decode path.
     ///
     /// Internal carrier (`pub(crate)`): the `zencodec` decode path sets it from
@@ -92,6 +105,7 @@ impl Default for Limits {
             max_decompression_ratio: Some(1000.0),
             max_animation_ms: None,
             max_output_bytes: None,
+            frame_bounds: FrameBounds::Clip,
             alloc_pref: crate::alloc_util::AllocPref::CodecDefault,
         }
     }
@@ -112,8 +126,19 @@ impl Limits {
             max_decompression_ratio: None,
             max_animation_ms: None,
             max_output_bytes: None,
+            frame_bounds: FrameBounds::Clip,
             alloc_pref: crate::alloc_util::AllocPref::CodecDefault,
         }
+    }
+
+    /// Set the decoder's frame bounds policy. The default is [`FrameBounds::Clip`].
+    ///
+    /// Strict validation applies as frames are decoded, including frames
+    /// processed before a requested animation start index.
+    #[must_use]
+    pub fn with_frame_bounds(mut self, frame_bounds: FrameBounds) -> Self {
+        self.frame_bounds = frame_bounds;
+        self
     }
 
     /// Set maximum dimensions.

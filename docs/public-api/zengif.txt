@@ -6,29 +6,29 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zengif.txt 563 lines (supported surface) | zengif.features.txt 37 added (features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,std,zenquant) | zengif.internal.txt 38 lines (26 hidden + 20 excluded-feature)
+# files: zengif.txt 569 lines (supported surface) | zengif.features.txt 37 added (features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,std,zenquant) | zengif.internal.txt 40 lines (28 hidden + 20 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        52
+#   pub types (struct/enum/trait/alias)        53
 #   pub consts/statics                          7
 #   free functions                             19
-#   inherent methods                          187
+#   inherent methods                          189
 #   struct fields                             166
-#   enum variants                              68
+#   enum variants                              70
 #   re-exports                                  2
-#   trait roster entries (type × trait)       143
-#   auto-trait-complete types                  36
+#   trait roster entries (type × trait)       149
+#   auto-trait-complete types                  37
 #   auto-trait exceptions                      12
 #
 # per-module pub lines:
-#   (root)                          406
+#   (root)                          411
 #   detect                           35
 #   heuristics                       30
 #   sweep                            34
 
-## items (505 lines)
+## items (510 lines)
 
 pub mod zengif
 pub use Stop
@@ -149,6 +149,9 @@ pub DisposalMethod::Previous = 3
 pub DisposalMethod::Unspecified = 0
 pub fn DisposalMethod::from_raw(u8) -> Self
 pub fn DisposalMethod::to_raw(self) -> u8
+#[non_exhaustive] pub enum FrameBounds
+pub FrameBounds::Clip
+pub FrameBounds::Strict
 #[non_exhaustive] pub enum GifError
 pub GifError::AllocationFailed
 pub GifError::AllocationFailed::requested: u64
@@ -360,6 +363,7 @@ pub fn GifDecoderConfig::decode(&self, &[u8]) -> core::result::Result<zencodec::
 pub fn GifDecoderConfig::new() -> Self
 pub fn GifDecoderConfig::probe_full(&self, &[u8]) -> core::result::Result<zencodec::info::ImageInfo, whereat::at::At<zencodec::error::CodecError>>
 pub fn GifDecoderConfig::probe_header(&self, &[u8]) -> core::result::Result<zencodec::info::ImageInfo, whereat::at::At<zencodec::error::CodecError>>
+pub fn GifDecoderConfig::with_frame_bounds(self, FrameBounds) -> Self
 pub struct GifEncodeJob
 pub struct GifEncoder
 pub struct GifEncoderConfig
@@ -409,6 +413,7 @@ pub fn Limits::max_memory(self, u64) -> Self
 pub fn Limits::max_output_bytes(self, u64) -> Self
 pub fn Limits::max_total_pixels(self, u64) -> Self
 pub fn Limits::none() -> Self
+pub fn Limits::with_frame_bounds(self, FrameBounds) -> Self
 #[non_exhaustive] pub struct Metadata
 pub Metadata::background_color_index: core::option::Option<u8>
 pub Metadata::comments: alloc::vec::Vec<alloc::string::String>
@@ -536,12 +541,13 @@ pub type DecodeError = GifError
 pub type EncodeError = GifError
 pub type Result<T> = core::result::Result<T, whereat::at::At<GifError>>
 
-## trait impls (45 types)
+## trait impls (46 types)
 
 ComposedFrame: Clone, Debug
 DecodeEvent: Clone, Copy, Debug, Eq, PartialEq
 DisposalMethod: Clone, Copy, Debug, Default, Eq, PartialEq
 EncoderConfig: Clone, Debug, From<&sweep::SweepVariant>
+FrameBounds: Clone, Copy, Debug, Default, Eq, PartialEq
 FrameInput: Clone, Debug
 FrameIterator<'_, R>: Iterator
 GifAnimationFrameDecoder: zencodec::traits::decoder::AnimationFrameDecoder
@@ -586,7 +592,7 @@ whereat::at::At<zencodec::error::CodecError>: From<GifError>
 
 ## auto traits
 
-36 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+37 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 Decoder<'a, R>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 EncodeRequest<'a>: !RefUnwindSafe !UnwindSafe
 Encoder<'a>: !Freeze !RefUnwindSafe !Sync !UnwindSafe
