@@ -93,6 +93,7 @@ impl Rgba {
 
 // RGB crate interop
 
+#[cfg(feature = "rgb-interop")]
 impl From<rgb::RGBA8> for Rgba {
     #[inline]
     fn from(c: rgb::RGBA8) -> Self {
@@ -105,6 +106,7 @@ impl From<rgb::RGBA8> for Rgba {
     }
 }
 
+#[cfg(feature = "rgb-interop")]
 impl From<Rgba> for rgb::RGBA8 {
     #[inline]
     fn from(c: Rgba) -> Self {
@@ -117,6 +119,7 @@ impl From<Rgba> for rgb::RGBA8 {
     }
 }
 
+#[cfg(feature = "rgb-interop")]
 impl From<rgb::RGB8> for Rgba {
     #[inline]
     fn from(c: rgb::RGB8) -> Self {
@@ -129,6 +132,7 @@ impl From<rgb::RGB8> for Rgba {
     }
 }
 
+#[cfg(feature = "rgb-interop")]
 impl From<Rgba> for rgb::RGB8 {
     /// Note: Alpha channel is discarded.
     #[inline]
@@ -600,11 +604,7 @@ impl From<(usize, u16, imgref::ImgVec<rgb::RGBA8>)> for ComposedFrame {
     fn from((index, delay, img): (usize, u16, imgref::ImgVec<rgb::RGBA8>)) -> Self {
         let width = img.width() as u16;
         let height = img.height() as u16;
-        let pixels: Vec<Rgba> = img
-            .into_buf()
-            .into_iter()
-            .map(|p| Rgba::new(p.r, p.g, p.b, p.a))
-            .collect();
+        let pixels: Vec<Rgba> = img.pixels().map(Rgba::from).collect();
         Self {
             index,
             width,
@@ -772,11 +772,7 @@ impl FrameInput {
     pub fn from_imgvec(delay: u16, img: imgref::ImgVec<rgb::RGBA8>) -> Self {
         let width = img.width() as u16;
         let height = img.height() as u16;
-        let pixels: Vec<Rgba> = img
-            .into_buf()
-            .into_iter()
-            .map(|p| Rgba::new(p.r, p.g, p.b, p.a))
-            .collect();
+        let pixels: Vec<Rgba> = img.pixels().map(Rgba::from).collect();
         Self {
             delay,
             pixels,
@@ -791,11 +787,7 @@ impl FrameInput {
     pub fn from_imgref(delay: u16, img: imgref::ImgRef<'_, rgb::RGBA8>) -> Self {
         let width = img.width() as u16;
         let height = img.height() as u16;
-        let pixels: Vec<Rgba> = img
-            .buf()
-            .iter()
-            .map(|p| Rgba::new(p.r, p.g, p.b, p.a))
-            .collect();
+        let pixels: Vec<Rgba> = img.pixels().map(Rgba::from).collect();
         Self {
             delay,
             pixels,
@@ -811,6 +803,42 @@ mod tests {
     use super::*;
     #[cfg(not(feature = "std"))]
     use alloc::vec;
+
+    #[cfg(feature = "rgb-interop")]
+    #[test]
+    fn rgb_interop_preserves_channels_and_discards_only_explicit_rgb_alpha() {
+        let p = Rgba::new(9, 17, 41, 127);
+        assert_eq!(rgb::RGBA8::from(p), rgb::RGBA8::new(9, 17, 41, 127));
+        assert_eq!(Rgba::from(rgb::RGBA8::from(p)), p);
+        assert_eq!(rgb::RGB8::from(p), rgb::RGB8::new(9, 17, 41));
+        assert_eq!(Rgba::from(rgb::RGB8::from(p)), Rgba::rgb(9, 17, 41));
+    }
+
+    #[cfg(feature = "imgref-interop")]
+    #[test]
+    fn imgref_conversions_only_copy_visible_pixels() {
+        let expected = vec![
+            Rgba::BLACK,
+            Rgba::TRANSPARENT,
+            Rgba::new(1, 2, 3, 127),
+            Rgba::WHITE,
+        ];
+        let mut storage: Vec<_> = expected.iter().copied().map(rgb::RGBA8::from).collect();
+        storage.insert(2, rgb::RGBA8::new(0, 255, 0, 255));
+        let img = imgref::ImgVec::new_stride(storage, 2, 2, 3);
+        assert_eq!(FrameInput::from_imgref(8, img.as_ref()).pixels, expected);
+        assert_eq!(FrameInput::from_imgvec(8, img.clone()).pixels, expected);
+        let composed = ComposedFrame::from((1, 8, img));
+        assert_eq!(composed.pixels, expected);
+        assert_eq!(
+            composed.as_imgref().buf(),
+            composed.clone().into_imgvec().buf()
+        );
+        assert_eq!(
+            FrameInput::from_imgvec(8, composed.into_imgvec()).pixels,
+            expected
+        );
+    }
 
     #[test]
     fn rgba_basics() {

@@ -45,7 +45,8 @@ imagequant = ["std", "dep:imagequant"]
 # color_quant: Fastest encoder, MIT licensed (good for high-throughput)
 color_quant = ["std", "dep:color_quant"]
 # RGB/imgref ecosystem interop
-imgref-interop = ["imgref"]
+rgb-interop = ["dep:rgb"]
+imgref-interop = ["imgref", "rgb-interop"]
 
 [dependencies]
 # LZW core for the private image-gif implementation.
@@ -76,17 +77,18 @@ garb = { version = "0.3.0", default-features = false }
 # Color quantization backends (optional)
 imagequant = { version = "4.4.1", optional = true }
 quantizr = { version = "1.4.3", optional = true }
-zenquant = { version = "0.2.1", optional = true, default-features = false }
+zenquant = { git = "https://github.com/imazen/zenquant.git", rev = "abfc2d08943c9604fdbd9bbf7f64a9ac0717e669", optional = true, default-features = false }
 # Square root for shared-palette error measurement on alloc-only builds.
 num-traits = { version = "0.2.19", optional = true, default-features = false, features = ["libm"] }
 quantette = { version = "0.6.0", optional = true, default-features = false, features = ["kmeans", "std"] }
 color_quant = { version = "2.0.0", optional = true }
 
 # RGB/imgref ecosystem interop (optional)
-rgb = "0.8.53"
+rgb = { version = "0.8.53", optional = true }
 imgref = { version = "1.12.3", optional = true }
 
 [dev-dependencies]
+rgb = "0.8.53"
 # Independent fixtures and benchmark baseline. Production uses the private module.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 # Testing

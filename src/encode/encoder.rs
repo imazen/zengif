@@ -899,13 +899,12 @@ impl<'a> Encoder<'a> {
         let cuts: Vec<usize> = if gray.is_none() && self.config.palette_error_threshold.is_some() {
             let mut detector = zenquant::SceneDetector::new();
             let mut found = Vec::new();
-            let w = usize::from(self.width);
-            let h = usize::from(self.height);
-            for px in &frame_refs {
-                stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
-                let zq_px: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(px);
-                if let Some(cut) = detector.push_frame_rgba(zenquant::ImgRef::new(zq_px, w, h))
-                    && cut > 0
+            for frame in &self.buffered_frames {
+                if let Some(cut) = crate::ZenquantQuantizer::scene_cut(
+                    &mut detector,
+                    frame.pixels.as_view(),
+                    stop,
+                )? && cut > 0
                     && cut < frame_refs.len()
                 {
                     found.push(cut);
@@ -1007,19 +1006,10 @@ impl<'a> Encoder<'a> {
                 && self.computed_palette.is_some()
                 && self.config.palette_error_threshold.is_some()
                 && let Some(ref mut det) = self.scene_detector
+                && crate::ZenquantQuantizer::scene_cut(det, input.pixels.as_view(), stop)?.is_some()
             {
-                let zq_px: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(rgba(&input.pixels));
-                if det
-                    .push_frame_rgba(zenquant::ImgRef::new(
-                        zq_px,
-                        usize::from(self.width),
-                        usize::from(self.height),
-                    ))
-                    .is_some()
-                {
-                    self.rebuild_active_scene_palette(&[rgba(&previous.pixels)], stop)?;
-                    self.initial_buffered_remaining = 1;
-                }
+                self.rebuild_active_scene_palette(&[rgba(&previous.pixels)], stop)?;
+                self.initial_buffered_remaining = 1;
             }
             let clear =
                 super::needs_canvas_clear(rgba(&previous.pixels), rgba(&input.pixels), stop)?;
