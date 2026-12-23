@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Queued breaking changes
+
+- Enable `rgb-interop` to convert between `Rgba` and the `rgb` crate. `imgref-interop` enables those conversions too. The default zenquant backend uses zenpixels directly and keeps both adapters optional.
+
+### Fixed
+
+- Frame conversions from padded images now copy only active pixels.
+
 ## [0.9.2] - 2026-12-23
 
 ### Fixed

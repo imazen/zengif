@@ -12,40 +12,33 @@
 #   pub modules                                 1
 #   pub types (struct/enum/trait/alias)         1
 #   free functions                              2
-#   inherent methods                           18
+#   inherent methods                           12
 #   struct fields                               5
-#   trait roster entries (type × trait)        14
+#   trait roster entries (type × trait)        16
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
-#   (root)                           21
+#   (root)                           17
 #   __bench_expand                    2
-#   detect                            2
-#   heuristics                        1
+#   detect                            1
 #   sweep                             1
 
-## items (27 lines)
+## items (21 lines)
 
 #[non_exhaustive] pub struct InternalParams
 pub fn DecodeEvent::assert_fields_are_eq(&self)
-pub fn DisposalMethod::assert_fields_are_eq(&self)
 pub fn EncoderConfig::quantizer_backend(self, QuantizerBackend) -> Self
 pub fn EncoderConfig::with_internal_params(self, InternalParams) -> Self
-pub fn FrameBounds::assert_fields_are_eq(&self)
 pub fn GifCustomParams::assert_fields_are_eq(&self)
-pub fn InternalParams::clone(&self) -> InternalParams
-pub fn InternalParams::default() -> InternalParams
+pub fn InternalParams::clone(&self) -> Self
+pub fn InternalParams::default() -> Self
 pub fn InternalParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn PaletteStrategy::assert_fields_are_eq(&self)
-pub fn QuantizerBackend::assert_fields_are_eq(&self)
 pub fn Repeat::assert_fields_are_eq(&self)
 pub fn Rgba::assert_fields_are_eq(&self)
 pub fn StatsSnapshot::assert_fields_are_eq(&self)
 pub fn __bench_expand::opaque(&mut [Rgba], &[u8], &[Rgba; 256])
 pub fn __bench_expand::transparent(&mut [Rgba], &[u8], &[Rgba; 256], u8)
-pub fn detect::FormatSuggestion::assert_fields_are_eq(&self)
 pub fn detect::ProbeError::assert_fields_are_eq(&self)
-pub fn heuristics::QuantizerType::assert_fields_are_eq(&self)
 pub fn sweep::SweepVariant::build_with_internal_params(&self, InternalParams) -> EncoderConfig
 pub mod __bench_expand
 pub EncoderConfig::quantizer_backend: QuantizerBackend
@@ -59,7 +52,7 @@ pub InternalParams::use_transparency: core::option::Option<bool>
 DecodeEvent: TrivialClone
 DisposalMethod: TrivialClone
 FrameBounds: TrivialClone
-InternalParams: Clone, Debug, Default
+InternalParams: Clone, Debug, Default, Forget, Move
 PaletteStrategy: TrivialClone
 QuantizerBackend: TrivialClone
 Repeat: TrivialClone

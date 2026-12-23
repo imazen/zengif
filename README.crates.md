@@ -101,6 +101,12 @@ common path short while exposing every knob on the config.
 
 ## Usage
 
+`FrameInput` and `ComposedFrame` store `Vec<zengif::Rgba>`. Enable
+`rgb-interop` for conversions to and from `rgb::RGB8` and `rgb::RGBA8`.
+Enable `imgref-interop` for `ImgRef` and `ImgVec` conversions as well.
+The default zenquant backend works without either dependency. The optional
+imagequant backend can pull in `rgb` independently.
+
 - Re-encode composed frames and preserve their palettes. [Transcoding guide](https://github.com/imazen/zengif/blob/main/docs/usage.md#decode-and-re-encode)
 - Bound dimensions, memory and animation duration with `Limits`. [Resource limits](https://github.com/imazen/zengif/blob/main/docs/usage.md#memory-protection)
 - Pass an `enough::Stop` token to cancel work. Match on `error.error()` and log `error.full_trace()` for source locations and context. [Cancellation](https://github.com/imazen/zengif/blob/main/docs/usage.md#cancellation) · [Error diagnostics](https://github.com/imazen/zengif/blob/main/docs/usage.md#error-diagnostics)

@@ -54,6 +54,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      - name: Keep pixel interop optional
+        shell: bash
+        run: |
+          check_tree() {
+            local tree
+            tree=$(cargo tree --edges normal --prefix none "$@") || return 1
+            if grep -E '^(rgb|imgref) v' <<< "$tree"; then
+              echo "Unexpected pixel interop dependency"
+              return 1
+            fi
+          }
+          check_tree
+          check_tree --no-default-features
+          check_tree --no-default-features --features zenquant
+          cargo test --lib --no-default-features --features rgb-interop
+          cargo test --lib --no-default-features --features imgref-interop
+
       - name: Check (no default features)
         run: cargo check --no-default-features
 

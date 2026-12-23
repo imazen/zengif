@@ -1,5 +1,5 @@
 # zengif public API — additions from non-default features
-# features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,std,zenquant
+# features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,rgb-interop,std,zenquant
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -13,7 +13,7 @@
 #   inherent methods                           17
 #   struct fields                               5
 #   enum variants                               4
-#   trait roster entries (type × trait)         9
+#   trait roster entries (type × trait)        21
 #   auto-trait-complete types                   3
 #   auto-trait exceptions                       1
 #
@@ -53,13 +53,16 @@ pub fn QuantetteQuantizer::new() -> Self
 pub struct QuantizrQuantizer
 pub fn QuantizrQuantizer::new() -> Self
 
-## trait impls (5 types)
+## trait impls (8 types)
 
-ColorQuantQuantizer: Default, QuantizerTrait
+ColorQuantQuantizer: Default, Forget, Move, QuantizerTrait
 ComposedFrame: From<(usize, u16, imgref::Img<alloc::vec::Vec<rgb::formats::rgba::Rgba<u8>>>)>
-ImagequantQuantizer: Default, QuantizerTrait
-QuantetteQuantizer: Default, QuantizerTrait
-QuantizrQuantizer: Default, QuantizerTrait
+ImagequantQuantizer: Default, Forget, Move, QuantizerTrait
+QuantetteQuantizer: Default, Forget, Move, QuantizerTrait
+QuantizrQuantizer: Default, Forget, Move, QuantizerTrait
+Rgba: From<rgb::formats::rgb::Rgb<u8>>, From<rgb::formats::rgba::Rgba<u8>>
+rgb::RGB8: From<Rgba>
+rgb::RGBA8: From<Rgba>
 
 ## auto traits
 

@@ -7,6 +7,8 @@ use crate::error::{GifError, Result};
 use crate::types::Rgba;
 use enough::Stop;
 use whereat::{At, at};
+use zenpixels::{PixelFormat, PixelView};
+use zenquant::how_far::StopOnly;
 
 pub(crate) fn zenquant_quality(quality: u8) -> zenquant::Quality {
     match quality {
@@ -74,12 +76,8 @@ impl ZenquantQuantizer {
     }
 
     /// GIF uses a single alpha bit. Borrow input that already uses it.
-    fn binary_pixels<'a>(
-        pixels: &'a [Rgba],
-        stop: &dyn Stop,
-    ) -> Result<Cow<'a, [zenquant::RGBA<u8>]>> {
+    fn binary_pixels<'a>(pixels: &'a [Rgba], stop: &dyn Stop) -> Result<Cow<'a, [Rgba]>> {
         const POLL_PIXELS: usize = 8192;
-        let pixels: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(pixels);
         for chunk in pixels.chunks(POLL_PIXELS) {
             stop.check()
                 .map_err(|reason| at!(GifError::Cancelled(reason)))?;
@@ -94,7 +92,7 @@ impl ZenquantQuantizer {
                     stop.check()
                         .map_err(|reason| at!(GifError::Cancelled(reason)))?;
                     binary.extend(chunk.iter().map(|&pixel| {
-                        zenquant::RGBA::new(
+                        Rgba::new(
                             pixel.r,
                             pixel.g,
                             pixel.b,
@@ -121,19 +119,51 @@ impl ZenquantQuantizer {
             .at_data(|| cause)
     }
 
+    fn view<'a>(
+        pixels: &'a [Rgba],
+        width: u16,
+        height: u16,
+        config: &zenquant::QuantizeConfig,
+    ) -> Result<PixelView<'a>> {
+        config
+            .validate_input(width.into(), height.into(), pixels.len())
+            .map_err(|err| Self::map_zq_err(err, "invalid quantizer input"))?;
+        PixelView::from_bytes(
+            bytemuck::cast_slice(pixels),
+            width.into(),
+            height.into(),
+            PixelFormat::RGBA8_SRGB,
+        )
+        .map_err(|err| {
+            err.map_error(|_| GifError::QuantizationFailed {
+                message: "invalid RGBA view",
+            })
+            .at()
+            .at_crate(crate::at_crate_info())
+        })
+    }
+
+    pub(crate) fn scene_cut(
+        detector: &mut zenquant::SceneDetector,
+        view: PixelView<'_>,
+        stop: &dyn Stop,
+    ) -> Result<Option<usize>> {
+        detector
+            .push_view(view, Some(&StopOnly::borrowed(stop)))
+            .map_err(|err| Self::map_zq_err(err, "zenquant scene detection failed"))
+    }
+
     fn quantize_binary(
-        pixels: &[zenquant::RGBA<u8>],
+        pixels: &[Rgba],
         width: u16,
         height: u16,
         config: &zenquant::QuantizeConfig,
         stop: &dyn Stop,
     ) -> Result<QuantizedFrame> {
-        let result = zenquant::quantize_rgba_with_stop(
-            pixels,
-            usize::from(width),
-            usize::from(height),
+        let result = zenquant::quantize_rgba_view(
+            Self::view(pixels, width, height, config)?,
             config,
-            stop,
+            Some(&StopOnly::borrowed(stop)),
         )
         .map_err(|error| Self::map_zq_err(error, "zenquant quantization failed"))?;
         Self::finish_quantize(result, false)
@@ -241,24 +271,35 @@ impl QuantizerTrait for ZenquantQuantizer {
             .into_iter()
             .map(|index| Self::binary_pixels(frames[index], stop))
             .collect::<Result<Vec<_>>>()?;
-        let mut img_refs: Vec<_> = sampled
+        let zq_config = self.make_config(config);
+        // The shared palette samples the declared canvas prefix. A frame's
+        // backing slice may be larger, as with the legacy ImgRef adapter.
+        let count = usize::from(width) * usize::from(height);
+        let mut views = sampled
             .iter()
-            .map(|pixels| zenquant::ImgRef::new(&**pixels, width as usize, height as usize))
-            .collect();
+            .map(|pixels| {
+                Self::view(
+                    &pixels[..pixels.len().min(count)],
+                    width,
+                    height,
+                    &zq_config,
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
 
         // Frame differencing needs a transparent entry even when all the
         // sampled frames are opaque. Let the quantizer reserve that entry.
-        let transparent = [zenquant::RGBA::new(0, 0, 0, 0)];
+        let transparent = [Rgba::new(0, 0, 0, 0)];
         if config.use_background
             && (frames.len() > 1 || config.force_transparent)
-            && !img_refs.is_empty()
+            && !views.is_empty()
         {
-            img_refs.push(zenquant::ImgRef::new(&transparent, 1, 1));
+            views.push(Self::view(&transparent, 1, 1, &zq_config)?);
         }
 
-        let zq_config = self.make_config(config);
-        let result = zenquant::build_palette_rgba_with_stop(&img_refs, &zq_config, stop)
-            .map_err(|error| Self::map_zq_err(error, "zenquant palette building failed"))?;
+        let result =
+            zenquant::build_palette_rgba_views(&views, &zq_config, Some(&StopOnly::borrowed(stop)))
+                .map_err(|error| Self::map_zq_err(error, "zenquant palette building failed"))?;
         let palette_bytes = Self::palette_to_bytes(&result);
         let cfg_key = (
             config.quality,
@@ -325,14 +366,9 @@ impl QuantizerTrait for ZenquantQuantizer {
         }
 
         let zq_pixels = Self::binary_pixels(pixels, stop)?;
+        let view = Self::view(&zq_pixels, width, height, &self.make_config(config))?;
         let remapper = &mut self.temporal_remapper.as_mut().unwrap().0;
-
-        let indices = match remapper.remap_rgba_with_stop(
-            &zq_pixels,
-            usize::from(width),
-            usize::from(height),
-            stop,
-        ) {
+        let indices = match remapper.remap_rgba_view(view, Some(&StopOnly::borrowed(stop))) {
             Ok(indices) => indices,
             Err(error)
                 if matches!(
@@ -376,6 +412,26 @@ impl QuantizerTrait for ZenquantQuantizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_input_borrows_through_view_and_thresholds_only_when_needed() {
+        let pixels = [Rgba::BLACK, Rgba::TRANSPARENT];
+        let binary = ZenquantQuantizer::binary_pixels(&pixels, &enough::Unstoppable).unwrap();
+        assert!(matches!(binary, Cow::Borrowed(_)));
+        let cfg = zenquant::QuantizeConfig::new(zenquant::OutputFormat::Gif);
+        let view = ZenquantQuantizer::view(&binary, 2, 1, &cfg).unwrap();
+        assert_eq!(
+            view.as_contiguous_bytes().unwrap().as_ptr(),
+            pixels.as_ptr().cast()
+        );
+        let partial = [Rgba::new(1, 2, 3, 127), Rgba::new(4, 5, 6, 128)];
+        let converted = ZenquantQuantizer::binary_pixels(&partial, &enough::Unstoppable).unwrap();
+        assert!(matches!(converted, Cow::Owned(_)));
+        assert_eq!(
+            converted.as_ref(),
+            [Rgba::new(1, 2, 3, 0), Rgba::rgb(4, 5, 6)]
+        );
+    }
 
     #[test]
     fn zenquant_quantize_single_frame() {
@@ -664,6 +720,23 @@ mod cancellation_tests {
         fn check(&self) -> core::result::Result<(), enough::StopReason> {
             Err(enough::StopReason::Cancelled)
         }
+    }
+
+    #[test]
+    fn scene_detection_forwards_cancellation() {
+        let pixels = [Rgba::BLACK; 64];
+        let cfg = zenquant::QuantizeConfig::new(zenquant::OutputFormat::Gif);
+        let view = ZenquantQuantizer::view(&pixels, 8, 8, &cfg).unwrap();
+        let mut detector = zenquant::SceneDetector::new();
+        let error = ZenquantQuantizer::scene_cut(&mut detector, view, &Cancel).unwrap_err();
+        assert!(matches!(
+            error.error(),
+            GifError::Cancelled(enough::StopReason::Cancelled)
+        ));
+        assert_eq!(error.crate_info().unwrap().name(), "zenquant");
+        let trace = alloc::format!("{}", error.display_with_meta());
+        assert!(trace.contains("imazen/zenquant/blob/"), "{trace}");
+        assert!(trace.contains("imazen/zengif/blob/"), "{trace}");
     }
 
     #[test]
