@@ -363,12 +363,18 @@ fn frame_without_any_colour_table_is_malformed() {
 fn frames_after_a_rejected_frame_are_not_consumed() {
     let mut g = header(2);
     frame(&mut g, 0);
-    frame(&mut g, 5); // outside the 2-pixel screen: rejected
+    let second = g.len();
+    frame(&mut g, 0);
+    g[second + 5] = 0; // zero width: rejected
     let third = g.len() as u64;
     frame(&mut g, 1);
     g.push(0x3B);
     let i = inv(&g);
-    assert_eq!(part_at(&i, 29 + 5).disposition(), D::Malformed, "{i}");
+    assert_eq!(
+        part_at(&i, second as u64).disposition(),
+        D::Malformed,
+        "{i}"
+    );
     assert_eq!(part_at(&i, third).disposition(), D::Skipped, "{i}");
     assert_eq!(part_at(&i, third + 10).disposition(), D::Skipped, "{i}");
 }

@@ -723,23 +723,27 @@ fn image(
     let (fw, fh) = (le16(data, pos + 5), le16(data, pos + 7));
     let flags = data[pos + 9];
     let has_lct = flags & 0x80 != 0;
+    let frame_pixels = u64::from(fw) * u64::from(fh);
     w.images += 1;
 
     // Frames after one the decoder rejects are never reached.
     let after_fatal = w.fatal;
-    // The decode path enables `check_frame_consistency` and rejects empty
-    // frames (decode/mod.rs `next_frame`, `ZeroDimensionFrame`); the gif crate
-    // fails a frame with no colour table at all (reader/mod.rs).
+    // The decoder budgets the canvas plus at least one indexed byte for every
+    // pixel in the larger of the screen and frame, before compositing clips it.
     let problem = if after_fatal.is_some() {
         None
     } else if w.limits.check_frame_count(frame as u64 - 1).is_err() {
         Some("frame count limit reached; the decoder stops before this frame")
     } else if fw == 0 || fh == 0 {
         Some("zero-sized frame; the decoder rejects it")
-    } else if u32::from(left) + u32::from(fw) > u32::from(screen.0)
-        || u32::from(top) + u32::from(fh) > u32::from(screen.1)
-    {
-        Some("frame outside the logical screen; the decoder rejects it")
+    } else if w.limits.check_dimensions(fw, fh).is_err() {
+        Some("frame dimensions or pixel count exceed the decoder's limits")
+    } else if w.limits.max_memory.is_some_and(|max| {
+        let screen_pixels = u64::from(screen.0) * u64::from(screen.1);
+        screen_pixels * core::mem::size_of::<crate::Rgba>() as u64 + screen_pixels.max(frame_pixels)
+            > max
+    }) {
+        Some("canvas and indexed frame buffer exceed the decoder's memory limit")
     } else if !has_lct && !has_gct {
         Some("no colour table for this frame; the decoder rejects it")
     } else {
@@ -801,6 +805,11 @@ fn image(
     if let Some(p) = problem {
         detail.push_str("; ");
         detail.push_str(p);
+    } else if reachable
+        && (u32::from(left) + u32::from(fw) > u32::from(screen.0)
+            || u32::from(top) + u32::from(fh) > u32::from(screen.1))
+    {
+        detail.push_str("; clipped to the logical screen during compositing");
     }
     if let Some(n) = &skipped_note {
         detail.push_str(n);
@@ -842,7 +851,7 @@ fn image(
             && (1..=11).contains(&m_lct)
             && sub_blocks(data, end + 1).terminated
             && matches!(
-                lzw_extent(data, end + 1, m_lct, u64::from(fw) * u64::from(fh)),
+                lzw_extent(data, end + 1, m_lct, frame_pixels),
                 Lzw::Ended(_)
             );
         colour_table(
@@ -915,7 +924,7 @@ fn image(
         )?;
         return Ok(Some(sb.end));
     }
-    let extent = lzw_extent(data, at + 1, min_code, u64::from(fw) * u64::from(fh));
+    let extent = lzw_extent(data, at + 1, min_code, frame_pixels);
     let fail_why = match extent {
         Lzw::Bad => Some("; invalid LZW code, the decoder errors"),
         Lzw::Short => {

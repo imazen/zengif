@@ -311,7 +311,7 @@ impl Screen {
             .map(|p| p.lookup_table())
             .unwrap_or([Rgba::TRANSPARENT; 256]);
 
-        // 3. Validate frame bounds (clip if necessary, but warn)
+        // 3. Clip the frame to the canvas.
         let (left, top, width, height) =
             self.clip_frame_bounds(frame.left, frame.top, frame.width, frame.height);
 
