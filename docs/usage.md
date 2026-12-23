@@ -124,15 +124,16 @@ builder:
 use zengif::Limits;
 
 let limits = Limits::default()
-    .max_dimensions(4096, 4096)       // Reject huge canvases
+    .max_dimensions(4096, 4096)       // Bound the canvas and every declared frame
     .max_frame_count(1000)            // Limit animation length
     .max_memory(256 * 1024 * 1024)    // 256 MB peak memory
     .max_animation_ms(30_000);        // Reject >30s animations (off by default)
 ```
 
-The decoder rejects oversized dimensions **from the header, before allocating** (via
-`pre_validate_header`), and enforces the memory/frame-count/decompression-ratio caps as
-each frame is read.
+The decoder checks the logical screen and each frame's declared dimensions and
+pixel count before allocating their buffers. It clips overhanging frames to the
+logical screen during compositing. Memory, frame count and decompression ratio
+limits still apply as each frame is read.
 
 `Limits::none()` opts out of all bounds — **only for trusted inputs.** Never hand
 `Limits::none()` to data you didn't produce.

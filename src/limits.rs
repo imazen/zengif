@@ -27,13 +27,13 @@ use whereat::at;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Limits {
-    /// Maximum canvas width in pixels.
+    /// Maximum canvas or declared frame width in pixels.
     pub max_width: Option<u16>,
 
-    /// Maximum canvas height in pixels.
+    /// Maximum canvas or declared frame height in pixels.
     pub max_height: Option<u16>,
 
-    /// Maximum total pixels (width * height).
+    /// Maximum pixels (width * height) in the canvas or any declared frame.
     /// Useful for limiting memory even with odd aspect ratios.
     pub max_total_pixels: Option<u64>,
 

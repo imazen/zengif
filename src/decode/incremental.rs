@@ -92,6 +92,8 @@ impl FramePixels {
 /// Supply file bytes in order using `push`. The decoder retains parser and
 /// frame state, and callers can reuse input buffers once their bytes are
 /// consumed. A composed frame can be borrowed until the next call to `push`.
+/// Frames that extend past the logical screen are clipped during compositing.
+/// Limits still apply to each frame's full declared dimensions.
 pub struct IncrementalDecoder<'a> {
     parser: gif::Parser,
     header: [u8; HEADER_LEN],
@@ -128,7 +130,6 @@ impl<'a> IncrementalDecoder<'a> {
     pub(super) fn with_stop(limits: Limits, stop: DecodeStop<'a>) -> Self {
         let mut options = gif::DecodeOptions::new();
         options.allow_unknown_blocks(true);
-        options.check_frame_consistency(true);
         options.set_comment_limit(limits.max_memory);
         if let Some(limit) = limits.max_total_pixels.and_then(core::num::NonZeroU64::new) {
             options.set_memory_limit(gif::MemoryLimit::Bytes(limit));
@@ -452,13 +453,16 @@ impl<'a> IncrementalDecoder<'a> {
         if size > self.pixel_buffer.len() {
             let additional = size - self.pixel_buffer.len();
             self.stats.try_alloc(additional, &self.limits)?;
-            if crate::alloc_util::resolve_fallible(self.limits.alloc_pref, true)
-                && self.pixel_buffer.try_reserve(additional).is_err()
-            {
-                self.stats.track_dealloc(additional);
-                return Err(at!(GifError::AllocationFailed {
-                    requested: additional as u64
-                }));
+            // Geometric growth would request more memory than was budgeted.
+            if crate::alloc_util::resolve_fallible(self.limits.alloc_pref, true) {
+                if self.pixel_buffer.try_reserve_exact(additional).is_err() {
+                    self.stats.track_dealloc(additional);
+                    return Err(at!(GifError::AllocationFailed {
+                        requested: additional as u64
+                    }));
+                }
+            } else {
+                self.pixel_buffer.reserve_exact(additional);
             }
             self.pixel_buffer.resize(size, 0);
         }
@@ -480,6 +484,7 @@ impl<'a> IncrementalDecoder<'a> {
                 frame_height: info.height,
             }));
         }
+        self.limits.check_dimensions(info.width, info.height)?;
         let size = usize::from(info.width) * usize::from(info.height);
         self.ensure_pixel_buffer(size)?;
         self.frame = Some(FramePixels::new(info, size));

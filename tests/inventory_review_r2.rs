@@ -482,7 +482,9 @@ fn q5_probe_reads_frames_after_a_rejected_frame() {
     let mut g = header(1);
     g.extend(netscape(0));
     frame_at(&mut g, 0, 0); // ok, covers the 1x1 screen
-    frame_at(&mut g, 5, 0); // outside the screen: decoder stops here
+    let rejected = g.len();
+    frame_at(&mut g, 0, 0);
+    g[rejected + 5] = 0; // zero width: decoder stops here
     let g3 = g.len();
     g.extend(gce(0, true));
     let d3 = g.len();
@@ -553,7 +555,9 @@ fn q7_gct_counted_used_by_an_unreachable_frame() {
     // frame 1 with a local table
     a.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0x80, 1, 2, 3, 4, 5, 6]);
     a.extend_from_slice(LZW_1X1);
-    frame_at(&mut a, 5, 0); // outside the screen, no local table: never decoded
+    let rejected = a.len();
+    frame_at(&mut a, 0, 0);
+    a[rejected + 5] = 0; // zero width, no local table: never decoded
     a.push(0x3B);
     let mut b = a.clone();
     b[13..19].copy_from_slice(b"SECRET");

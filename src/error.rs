@@ -63,13 +63,11 @@ pub enum GifError {
     InvalidScreenDescriptor,
 
     // === Frame Errors ===
-    /// Frame bounds exceed canvas size.
-    /// **Never constructed by this crate today.** A frame that extends past the
-    /// canvas is technically invalid but common in the wild, and browsers render
-    /// it, so the decoder clips against the canvas in
-    /// `Screen::clip_frame_bounds` rather than rejecting. Erroring instead would
-    /// reject GIFs every browser accepts. Kept for a caller that wants strict
-    /// mode, and constructible by anyone building on `Screen` directly.
+    /// Frame bounds exceed the logical screen.
+    ///
+    /// Available for callers that enforce strict frame bounds. The decoder
+    /// checks the declared frame dimensions against its limits and clips
+    /// overhanging pixels during compositing.
     #[error(
         "frame bounds ({frame_left}, {frame_top}, {frame_width}x{frame_height}) exceed canvas size ({canvas_width}x{canvas_height})"
     )]
