@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-23
+
+### Fixed
+
+- Clip overhanging GIF frames to the logical screen. Check each frame's
+  declared dimensions, pixel count and indexed buffer memory before decoding,
+  including frames before an animation's requested start index.
+- Honor explicit zencodec orientation transforms in still, incremental and
+  animation decoding and their output info. Keep dimensions and pixel order
+  correct across successive borrowed RGB and BGRA animation frames and report
+  the applied transform in animation sink completion.
+- Include an 8 MiB parallel quantizer allowance in the worst-case encode
+  memory estimate.
+
+### Added
+
+- Select `FrameBounds::Strict` to reject overhanging frames in native and
+  zencodec decoding. `FrameBounds::Clip` is the default, and structural
+  inventory reports the outcome under either policy.
+
 ## [0.9.1] - 2026-12-20
 
 ### Changed
