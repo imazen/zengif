@@ -393,7 +393,7 @@ dependencies = [
 [[package]]
 name = "zenquant"
 version = "0.2.1"
-source = "git+https://github.com/imazen/zenquant.git?rev=0956ec80e8a0d9f953ca65d52d8988c365308228#0956ec80e8a0d9f953ca65d52d8988c365308228"
+source = "git+https://github.com/imazen/zenquant.git?rev=e909d9e70191219116e6b8ad86bfa5d652c78b7e#e909d9e70191219116e6b8ad86bfa5d652c78b7e"
 dependencies = [
  "archmage",
  "bytemuck",
