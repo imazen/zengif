@@ -7,9 +7,10 @@ use enough::Stop;
 use whereat::at;
 use zenpixels::PixelView;
 
+use crate::screen::frame_overhangs;
 use crate::{
-    ComposedFrame, DisposalMethod, GifError, Limits, Metadata, Palette, RawFrame, Result, Screen,
-    Stats, gif,
+    ComposedFrame, DisposalMethod, FrameBounds, GifError, Limits, Metadata, Palette, RawFrame,
+    Result, Screen, Stats, gif,
 };
 
 const HEADER_LEN: usize = 13;
@@ -92,7 +93,8 @@ impl FramePixels {
 /// Supply file bytes in order using `push`. The decoder retains parser and
 /// frame state, and callers can reuse input buffers once their bytes are
 /// consumed. A composed frame can be borrowed until the next call to `push`.
-/// Frames that extend past the logical screen are clipped during compositing.
+/// Frames that extend past the logical screen are clipped during compositing
+/// by default. Use [`Limits::with_frame_bounds`] to reject those frames.
 /// Limits still apply to each frame's full declared dimensions.
 pub struct IncrementalDecoder<'a> {
     parser: gif::Parser,
@@ -483,6 +485,23 @@ impl<'a> IncrementalDecoder<'a> {
                 frame_width: info.width,
                 frame_height: info.height,
             }));
+        }
+        if self.limits.frame_bounds == FrameBounds::Strict {
+            let canvas = self.metadata.as_ref().expect("GIF header");
+            if frame_overhangs(
+                (canvas.width, canvas.height),
+                (info.left, info.top),
+                (info.width, info.height),
+            ) {
+                return Err(at!(GifError::InvalidFrameBounds {
+                    frame_left: info.left,
+                    frame_top: info.top,
+                    frame_width: info.width,
+                    frame_height: info.height,
+                    canvas_width: canvas.width,
+                    canvas_height: canvas.height,
+                }));
+            }
         }
         self.limits.check_dimensions(info.width, info.height)?;
         let size = usize::from(info.width) * usize::from(info.height);

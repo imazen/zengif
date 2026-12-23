@@ -38,7 +38,7 @@ use whereat::At;
 #[allow(unused_imports)]
 use whereat::at;
 
-use crate::{GifError, Limits, decode::SliceDecoder};
+use crate::{FrameBounds, GifError, Limits, decode::SliceDecoder};
 #[cfg(not(feature = "std"))]
 use alloc::{boxed::Box, string::ToString};
 
@@ -1369,6 +1369,7 @@ impl GifAnimationFrameEncoder {
 #[derive(Clone, Debug)]
 pub struct GifDecoderConfig {
     limits: ResourceLimits,
+    frame_bounds: FrameBounds,
 }
 
 impl GifDecoderConfig {
@@ -1377,6 +1378,25 @@ impl GifDecoderConfig {
     pub fn new() -> Self {
         Self {
             limits: ResourceLimits::default(),
+            frame_bounds: FrameBounds::Clip,
+        }
+    }
+
+    /// Set how decoding handles frames that extend beyond the logical screen.
+    ///
+    /// The default is [`FrameBounds::Clip`]. Header and output info probes
+    /// report the logical screen. Use [`Self::probe_full`] to validate all frames.
+    #[must_use]
+    pub fn with_frame_bounds(mut self, frame_bounds: FrameBounds) -> Self {
+        self.frame_bounds = frame_bounds;
+        self
+    }
+
+    fn build_limits(&self, overrides: Option<&ResourceLimits>) -> Limits {
+        let base = limits_from_resource(&self.limits).with_frame_bounds(self.frame_bounds);
+        match overrides {
+            Some(limits) => merge_resource_limits(&base, limits),
+            None => base,
         }
     }
 
@@ -1471,11 +1491,7 @@ pub struct GifDecodeJob {
 
 impl GifDecodeJob {
     fn build_limits(&self) -> Limits {
-        let base = limits_from_resource(&self.config.limits);
-        match self.limits {
-            Some(ref job_limits) => merge_resource_limits(&base, job_limits),
-            None => base,
-        }
+        self.config.build_limits(self.limits.as_ref())
     }
 
     fn check_file_size(&self, data: &[u8]) -> Result<(), At<CodecError>> {
@@ -1853,16 +1869,6 @@ pub struct GifDecoder<'a> {
     preferences: GifPreferences,
 }
 
-impl GifDecoder<'_> {
-    fn build_limits(&self) -> Limits {
-        let base = limits_from_resource(&self.config.limits);
-        match self.limits {
-            Some(ref job_limits) => merge_resource_limits(&base, job_limits),
-            None => base,
-        }
-    }
-}
-
 /// Apply preferred format negotiation to decoded RGBA output.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GifOutput {
@@ -1964,7 +1970,7 @@ impl zencodec::decode::Decode for GifDecoder<'_> {
             return Err(GifError::FileTooLarge { size, max }.into());
         }
 
-        let limits = self.build_limits();
+        let limits = self.config.build_limits(self.limits.as_ref());
         let max_memory = limits.max_memory;
         let stop: &dyn enough::Stop = &self.pulse;
         // Bounded probe with the same limits + stop as the decode that

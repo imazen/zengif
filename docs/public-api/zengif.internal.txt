@@ -12,25 +12,26 @@
 #   pub modules                                 1
 #   pub types (struct/enum/trait/alias)         1
 #   free functions                              2
-#   inherent methods                           17
+#   inherent methods                           18
 #   struct fields                               5
-#   trait roster entries (type × trait)        13
+#   trait roster entries (type × trait)        14
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
-#   (root)                           20
+#   (root)                           21
 #   __bench_expand                    2
 #   detect                            2
 #   heuristics                        1
 #   sweep                             1
 
-## items (26 lines)
+## items (27 lines)
 
 #[non_exhaustive] pub struct InternalParams
 pub fn DecodeEvent::assert_fields_are_eq(&self)
 pub fn DisposalMethod::assert_fields_are_eq(&self)
 pub fn EncoderConfig::quantizer_backend(self, QuantizerBackend) -> Self
 pub fn EncoderConfig::with_internal_params(self, InternalParams) -> Self
+pub fn FrameBounds::assert_fields_are_eq(&self)
 pub fn GifCustomParams::assert_fields_are_eq(&self)
 pub fn InternalParams::clone(&self) -> InternalParams
 pub fn InternalParams::default() -> InternalParams
@@ -53,10 +54,11 @@ pub InternalParams::quality: core::option::Option<u8>
 pub InternalParams::quantizer_preference: core::option::Option<alloc::vec::Vec<QuantizerBackend>>
 pub InternalParams::use_transparency: core::option::Option<bool>
 
-## trait impls (11 types)
+## trait impls (12 types)
 
 DecodeEvent: TrivialClone
 DisposalMethod: TrivialClone
+FrameBounds: TrivialClone
 InternalParams: Clone, Debug, Default
 PaletteStrategy: TrivialClone
 QuantizerBackend: TrivialClone

@@ -1,12 +1,12 @@
 use std::borrow::Cow;
 
 use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecoderConfig};
-use zencodec::errors::{LimitKind, ResourceError};
+use zencodec::errors::{ImageError, LimitKind, ResourceError};
 use zencodec::resources::AllocPreference;
 use zencodec::{ErrorCategory, ResourceLimits};
 use zengif::{
-    DecodeEvent, GifDecoderConfig, GifError, IncrementalDecoder, Limits, Rgba, Unstoppable,
-    decode_gif,
+    DecodeEvent, FrameBounds, GifDecoderConfig, GifError, IncrementalDecoder, Limits, Rgba,
+    Unstoppable, decode_gif,
 };
 
 const BLUE: Rgba = Rgba::rgb(0, 0, 255);
@@ -133,6 +133,94 @@ fn clips_large_and_offset_frames() {
         &gif(screen, &[frame(5, 5, 10, 10)]),
         &[expected_clip(screen, 5, 5)],
     );
+}
+
+#[test]
+fn strict_bounds_accept_screen_edges_and_reject_overhang_before_buffer_growth() {
+    let screen = (4, 4);
+    let limits = Limits::default().with_frame_bounds(FrameBounds::Strict);
+    let data = gif(screen, &[frame(0, 0, 4, 4), frame(3, 3, 64, 64)]);
+    let mut decoder = IncrementalDecoder::new(limits.clone(), &Unstoppable);
+    let (header, event) = decoder.push(&data).unwrap();
+    assert_eq!(event, DecodeEvent::Header);
+    let (used, event) = decoder.push(&data[header..]).unwrap();
+    assert_eq!(event, DecodeEvent::Frame { index: 0, delay: 7 });
+    let remaining = &data[header + used..];
+    let error = decoder.push(remaining).unwrap_err();
+    assert!(matches!(
+        error.error(),
+        GifError::InvalidFrameBounds {
+            frame_left: 3,
+            frame_top: 3,
+            frame_width: 64,
+            frame_height: 64,
+            canvas_width: 4,
+            canvas_height: 4,
+        }
+    ));
+    assert_eq!(decoder.stats().peak(), 80);
+    assert!(matches!(
+        decode_gif(&data, limits.clone(), &Unstoppable)
+            .unwrap_err()
+            .error(),
+        GifError::InvalidFrameBounds { .. }
+    ));
+
+    #[cfg(feature = "std")]
+    {
+        let mut reader = zengif::Decoder::new(data.as_slice(), limits, &Unstoppable).unwrap();
+        assert!(reader.next_frame().unwrap().is_some());
+        assert!(matches!(
+            reader.next_frame().unwrap_err().error(),
+            GifError::InvalidFrameBounds { .. }
+        ));
+    }
+}
+
+#[test]
+fn zencodec_strict_bounds_validate_rendered_and_skipped_frames() {
+    let screen = (4, 4);
+    let config = GifDecoderConfig::new().with_frame_bounds(FrameBounds::Strict);
+    let overhang = gif(screen, &[frame(3, 3, 2, 2)]);
+    let error = GifDecoderConfig::decode(&config, &overhang).unwrap_err();
+    assert_eq!(
+        error.error().category(),
+        ErrorCategory::Image(ImageError::Malformed)
+    );
+
+    let animation = gif(
+        screen,
+        &[frame(0, 0, 4, 4), frame(3, 3, 2, 2), frame(0, 0, 4, 4)],
+    );
+    let info = config.clone().job().output_info(&animation).unwrap();
+    assert_eq!((info.width, info.height), (4, 4));
+    assert!(config.probe_full(&animation).is_err());
+    for start in [0, 2] {
+        let mut decoder = config
+            .clone()
+            .job()
+            .with_limits(ResourceLimits::none().with_max_pixels(4096))
+            .with_start_frame_index(start)
+            .animation_frame_decoder(Cow::Borrowed(&animation), &[])
+            .unwrap();
+        if start == 0 {
+            assert_eq!(
+                decoder
+                    .render_next_frame(None)
+                    .unwrap()
+                    .unwrap()
+                    .frame_index(),
+                0
+            );
+        }
+        let Err(error) = decoder.render_next_frame(None) else {
+            panic!("strict bounds must reject the overhang");
+        };
+        assert_eq!(
+            error.error().category(),
+            ErrorCategory::Image(ImageError::Malformed)
+        );
+    }
 }
 
 #[test]
@@ -267,24 +355,34 @@ fn inventory_distinguishes_clipped_and_rejected_frames() {
     use zencodec::inventory::Disposition;
 
     let data = gif((4, 4), &[frame(0, 0, 64, 64), frame(0, 0, 4, 4)]);
-    for (limits, disposition, detail) in [
+    for (bounds, limits, disposition, detail) in [
         (
+            FrameBounds::Clip,
             ResourceLimits::none(),
             Disposition::Structure,
             "clipped to the logical screen",
         ),
         (
+            FrameBounds::Strict,
+            ResourceLimits::none(),
+            Disposition::Malformed,
+            "strict bounds reject it",
+        ),
+        (
+            FrameBounds::Clip,
             ResourceLimits::none().with_max_pixels(4095),
             Disposition::Malformed,
             "pixel",
         ),
         (
+            FrameBounds::Clip,
             ResourceLimits::none().with_max_memory(4159),
             Disposition::Malformed,
             "memory limit",
         ),
     ] {
         let inventory = GifDecoderConfig::new()
+            .with_frame_bounds(bounds)
             .job()
             .with_limits(limits)
             .inventory(&data)
