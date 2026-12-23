@@ -2155,11 +2155,12 @@ impl GifAnimationFrameDecoder {
         let canvas = self.decoder.canvas_view();
         let src = canvas.as_contiguous_bytes().expect("packed RGBA canvas");
         let spec = format.format();
-        if self
-            .converted
-            .as_ref()
-            .is_none_or(|buf| buf.format() != &spec)
-        {
+        // The last borrowed frame can have the oriented dimensions. Convert
+        // the next frame in the canvas's coordinate system before rotating it.
+        if self.converted.as_ref().is_none_or(|buf| {
+            buf.format() != &spec
+                || (buf.width(), buf.height()) != (canvas.width(), canvas.height())
+        }) {
             self.converted = None;
             let requested = (src.len() as u64 / 4) * spec.layout().bytes_per_pixel() as u64;
             self.converted = Some(
@@ -2312,7 +2313,8 @@ impl zencodec::decode::AnimationFrameDecoder for GifAnimationFrameDecoder {
         pulse: Option<&dyn zencodec::Pulse>,
         sink: &mut dyn zencodec::decode::DecodeRowSink,
     ) -> Result<Option<OutputInfo>, Self::Error> {
-        zencodec::helpers::copy_frame_to_sink(self, pulse, sink)
+        let output = zencodec::helpers::copy_frame_to_sink(self, pulse, sink)?;
+        Ok(output.map(|info| info.with_orientation_applied(self.orientation)))
     }
 }
 
