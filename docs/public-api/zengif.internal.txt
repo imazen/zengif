@@ -1,5 +1,5 @@
 # zengif public API — doc(hidden) items and excluded-feature surface
-# excluded features: __expert
+# excluded features: __expert,__quantette
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -10,57 +10,77 @@
 ## summary
 #
 #   pub modules                                 1
-#   pub types (struct/enum/trait/alias)         1
+#   pub types (struct/enum/trait/alias)         2
+#   pub consts/statics                          1
 #   free functions                              2
-#   inherent methods                           12
-#   struct fields                               5
-#   trait roster entries (type × trait)        16
+#   inherent methods                           26
+#   struct fields                               4
+#   enum variants                               1
+#   trait roster entries (type × trait)        19
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
-#   (root)                           17
+#   (root)                           32
 #   __bench_expand                    2
-#   detect                            1
+#   detect                            2
 #   sweep                             1
 
-## items (21 lines)
+## items (37 lines)
 
 #[non_exhaustive] pub struct InternalParams
+pub const fn QuantetteQuantizer::new() -> Self
 pub fn DecodeEvent::assert_fields_are_eq(&self)
-pub fn EncoderConfig::quantizer_backend(self, QuantizerBackend) -> Self
-pub fn EncoderConfig::with_internal_params(self, InternalParams) -> Self
+pub fn DisposalMethod::assert_fields_are_eq(&self)
+pub fn EncodedGifInfo::assert_fields_are_eq(&self)
+pub fn FrameBounds::assert_fields_are_eq(&self)
+pub fn FrameStep::assert_fields_are_eq(&self)
 pub fn GifCustomParams::assert_fields_are_eq(&self)
-pub fn InternalParams::clone(&self) -> Self
-pub fn InternalParams::default() -> Self
+pub fn GifEncoderConfig::with_internal_params(self, InternalParams) -> Self
+pub fn InternalParams::clone(&self) -> InternalParams
+pub fn InternalParams::default() -> InternalParams
 pub fn InternalParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn Palette::assert_fields_are_eq(&self)
+pub fn PaletteRef<'a>::assert_fields_are_eq(&self)
+pub fn PushOutcome::assert_fields_are_eq(&self)
+pub fn QuantetteQuantizer::build_shared_palette(&self, &[zenpixels::pixel::view::PixelView<'_>], &QuantizeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<alloc::boxed::Box<dyn SharedPaletteRemapper>>
+pub fn QuantetteQuantizer::clone(&self) -> QuantetteQuantizer
+pub fn QuantetteQuantizer::default() -> QuantetteQuantizer
+pub fn QuantetteQuantizer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn QuantetteQuantizer::name(&self) -> &str
+pub fn QuantetteQuantizer::quantize(&self, zenpixels::pixel::view::PixelView<'_>, &QuantizeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<QuantizedFrame>
+pub fn QuantetteQuantizer::quantize_with_background(&self, zenpixels::pixel::view::PixelView<'_>, core::option::Option<zenpixels::pixel::view::PixelView<'_>>, &QuantizeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<QuantizedFrame>
+pub fn QuantizerBackend::assert_fields_are_eq(&self)
 pub fn Repeat::assert_fields_are_eq(&self)
 pub fn Rgba::assert_fields_are_eq(&self)
-pub fn StatsSnapshot::assert_fields_are_eq(&self)
 pub fn __bench_expand::opaque(&mut [Rgba], &[u8], &[Rgba; 256])
 pub fn __bench_expand::transparent(&mut [Rgba], &[u8], &[Rgba; 256], u8)
+pub fn detect::FormatSuggestion::assert_fields_are_eq(&self)
 pub fn detect::ProbeError::assert_fields_are_eq(&self)
-pub fn sweep::SweepVariant::build_with_internal_params(&self, InternalParams) -> EncoderConfig
+pub fn sweep::SweepVariant::build_with_internal_params(&self, InternalParams) -> GifEncoderConfig
 pub mod __bench_expand
-pub EncoderConfig::quantizer_backend: QuantizerBackend
+pub struct QuantetteQuantizer
 pub InternalParams::dithering: core::option::Option<f32>
 pub InternalParams::quality: core::option::Option<u8>
 pub InternalParams::quantizer_preference: core::option::Option<alloc::vec::Vec<QuantizerBackend>>
 pub InternalParams::use_transparency: core::option::Option<bool>
+pub QuantizerBackend::Quantette = 4
 
-## trait impls (12 types)
+## trait impls (14 types)
 
 DecodeEvent: TrivialClone
 DisposalMethod: TrivialClone
 FrameBounds: TrivialClone
-InternalParams: Clone, Debug, Default, Forget, Move
-PaletteStrategy: TrivialClone
+FrameStep: TrivialClone
+InternalParams: Clone, Debug, Default
+PaletteRef<'a>: TrivialClone
+PushOutcome: TrivialClone
+QuantetteQuantizer: Clone, Debug, Default, Quantizer
 QuantizerBackend: TrivialClone
+RawFrameRef<'a>: TrivialClone
 Repeat: TrivialClone
 Rgba: TrivialClone
-StatsSnapshot: TrivialClone
 heuristics::DecodeEstimate: TrivialClone
 heuristics::EncodeEstimate: TrivialClone
-heuristics::QuantizerType: TrivialClone
 
 ## auto traits
 

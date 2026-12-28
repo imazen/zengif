@@ -4,10 +4,11 @@
 //! These tests verify that zengif can correctly decode and round-trip
 //! GIF files from the wild, including edge cases and animations.
 
-use enough::Unstoppable;
 use std::fs;
 use std::path::Path;
-use zengif::{EncoderConfig, FrameInput, Limits, decode_gif, encode_gif};
+use zengif::{
+    EncodeRequest, EncoderConfig, FrameInput, GifDecoderConfig, Limits, decode_gif, decode_gif_with,
+};
 
 /// Path to local corpus files (committed to repo)
 const LOCAL_CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/codec-corpus");
@@ -80,19 +81,19 @@ fn corpus_decode_all_gifs() {
         let filename = path.file_name().unwrap().to_string_lossy();
         let data = fs::read(path).expect("Failed to read file");
 
-        let limits = Limits::default();
-
-        match decode_gif(&data, limits, &Unstoppable) {
-            Ok((metadata, frames, _)) => {
+        match decode_gif(&data) {
+            Ok(out) => {
+                let metadata = out.metadata();
+                let frames = out.frames();
                 success_count += 1;
                 // Basic sanity checks
-                assert!(metadata.width > 0, "{}: width should be > 0", filename);
-                assert!(metadata.height > 0, "{}: height should be > 0", filename);
+                assert!(metadata.width() > 0, "{}: width should be > 0", filename);
+                assert!(metadata.height() > 0, "{}: height should be > 0", filename);
                 // Some GIFs may have 0 frames (static) or more
                 for (i, frame) in frames.iter().enumerate() {
                     assert_eq!(
-                        frame.pixels.len(),
-                        frame.width as usize * frame.height as usize,
+                        frame.as_rgba().len(),
+                        frame.width() as usize * frame.height() as usize,
                         "{}: frame {} pixel count mismatch",
                         filename,
                         i
@@ -150,16 +151,15 @@ fn corpus_round_trip_animation_gifs() {
         }
 
         let data = fs::read(path).expect("Failed to read file");
-        let limits = Limits::default();
-
-        // Decode
-        let (metadata, frames, _stats) = match decode_gif(&data, limits.clone(), &Unstoppable) {
+        let decoded = match decode_gif(&data) {
             Ok(result) => result,
             Err(e) => {
                 eprintln!("Skipping {} (decode failed): {:?}", filename, e);
                 continue;
             }
         };
+        let metadata = decoded.metadata();
+        let frames = decoded.frames();
 
         if frames.is_empty() {
             eprintln!("Skipping {} (no frames)", filename);
@@ -167,21 +167,14 @@ fn corpus_round_trip_animation_gifs() {
         }
 
         // Convert to FrameInput for encoding
-        let frame_inputs: Vec<FrameInput> = frames
+        let frame_inputs: Vec<FrameInput<'_>> = frames
             .iter()
-            .map(|f| FrameInput::new(f.width, f.height, f.delay, f.pixels.clone()))
+            .map(|f| FrameInput::from_rgba(f.width(), f.height(), f.delay(), f.as_rgba()).unwrap())
             .collect();
 
         // Re-encode
-        let config = EncoderConfig::new().repeat(metadata.repeat);
-        let encoded = match encode_gif(
-            frame_inputs,
-            metadata.width,
-            metadata.height,
-            config,
-            limits.clone(),
-            &Unstoppable,
-        ) {
+        let config = EncoderConfig::new().with_repeat(metadata.repeat());
+        let encoded = match EncodeRequest::new(&config).encode_frames(&frame_inputs) {
             Ok(enc) => enc,
             Err(e) => {
                 eprintln!("Skipping {} (encode failed): {:?}", filename, e);
@@ -190,8 +183,9 @@ fn corpus_round_trip_animation_gifs() {
         };
 
         // Decode again
-        let (metadata2, frames2, _stats2) =
-            decode_gif(&encoded, limits, &Unstoppable).expect("Re-decode should succeed");
+        let decoded2 = decode_gif(encoded.data()).expect("Re-decode should succeed");
+        let metadata2 = decoded2.metadata();
+        let frames2 = decoded2.frames();
 
         // Verify frame count and dimensions preserved
         assert_eq!(
@@ -201,12 +195,14 @@ fn corpus_round_trip_animation_gifs() {
             filename
         );
         assert_eq!(
-            metadata.width, metadata2.width,
+            metadata.width(),
+            metadata2.width(),
             "{}: width mismatch after round-trip",
             filename
         );
         assert_eq!(
-            metadata.height, metadata2.height,
+            metadata.height(),
+            metadata2.height(),
             "{}: height mismatch after round-trip",
             filename
         );
@@ -214,9 +210,11 @@ fn corpus_round_trip_animation_gifs() {
         // Verify delays are preserved
         for (i, (orig, rt)) in frames.iter().zip(frames2.iter()).enumerate() {
             assert_eq!(
-                orig.delay, rt.delay,
+                orig.delay(),
+                rt.delay(),
                 "{}: frame {} delay mismatch",
-                filename, i
+                filename,
+                i
             );
         }
 
@@ -224,8 +222,8 @@ fn corpus_round_trip_animation_gifs() {
             "Round-trip OK: {} ({} frames, {}x{})",
             filename,
             frames.len(),
-            metadata.width,
-            metadata.height
+            metadata.width(),
+            metadata.height()
         );
     }
 }
@@ -240,10 +238,9 @@ fn corpus_disposal_methods() {
         assert!(path.exists(), "Local corpus file {} should exist", filename);
 
         let data = fs::read(&path).expect("Failed to read file");
-        let limits = Limits::default();
-
-        let (metadata, frames, _stats) =
-            decode_gif(&data, limits, &Unstoppable).expect("Should decode disposal test file");
+        let out = decode_gif(&data).expect("Should decode disposal test file");
+        let metadata = out.metadata();
+        let frames = out.frames();
 
         assert!(
             frames.len() > 1,
@@ -251,21 +248,24 @@ fn corpus_disposal_methods() {
             filename
         );
 
-        // Verify each frame has correct dimensions
         for (i, frame) in frames.iter().enumerate() {
             assert_eq!(
-                frame.width, metadata.width,
+                frame.width(),
+                metadata.width(),
                 "{}: frame {} width should match canvas",
-                filename, i
+                filename,
+                i
             );
             assert_eq!(
-                frame.height, metadata.height,
+                frame.height(),
+                metadata.height(),
                 "{}: frame {} height should match canvas",
-                filename, i
+                filename,
+                i
             );
             assert_eq!(
-                frame.pixels.len(),
-                frame.width as usize * frame.height as usize,
+                frame.as_rgba().len(),
+                frame.width() as usize * frame.height() as usize,
                 "{}: frame {} pixel count should match dimensions",
                 filename,
                 i
@@ -282,35 +282,32 @@ fn corpus_interlaced_gif() {
     assert!(path.exists(), "interlaced.gif should exist in local corpus");
 
     let data = fs::read(&path).expect("Failed to read file");
-    let limits = Limits::default();
+    let out = decode_gif(&data).expect("Should decode interlaced GIF");
+    let metadata = out.metadata();
+    let frames = out.frames();
 
-    let (metadata, frames, _stats) =
-        decode_gif(&data, limits, &Unstoppable).expect("Should decode interlaced GIF");
-
-    assert!(metadata.width > 0);
-    assert!(metadata.height > 0);
+    assert!(metadata.width() > 0);
+    assert!(metadata.height() > 0);
     assert!(!frames.is_empty(), "Interlaced GIF should have frames");
 
-    // All frames should be fully decoded (no interlacing artifacts)
-    for frame in &frames {
+    for frame in frames {
         assert_eq!(
-            frame.pixels.len(),
-            frame.width as usize * frame.height as usize,
+            frame.as_rgba().len(),
+            frame.width() as usize * frame.height() as usize,
             "Interlaced frame should be fully decoded"
         );
     }
 
     eprintln!(
         "Interlaced test OK: {}x{}, {} frames",
-        metadata.width,
-        metadata.height,
+        metadata.width(),
+        metadata.height(),
         frames.len()
     );
 }
 
 #[test]
 fn corpus_large_animation() {
-    // Use the largest animation in local corpus
     let path = Path::new(LOCAL_CORPUS).join("large-gif-anim-full-frame-replace.gif");
     assert!(
         path.exists(),
@@ -318,30 +315,17 @@ fn corpus_large_animation() {
     );
 
     let data = fs::read(&path).expect("Failed to read file");
-    let limits = Limits::default();
+    let out = decode_gif(&data).expect("Should decode large animation");
+    let metadata = out.metadata();
+    let frames = out.frames();
 
-    let (metadata, frames, stats) =
-        decode_gif(&data, limits, &Unstoppable).expect("Should decode large animation");
-
-    assert!(metadata.width > 0);
-    assert!(metadata.height > 0);
-
-    eprintln!(
-        "Large animation test OK: {}x{}, {} frames, peak memory: {} bytes",
-        metadata.width,
-        metadata.height,
-        frames.len(),
-        stats.peak()
-    );
-
-    // Verify memory tracking worked
-    assert!(stats.peak() > 0, "Should track memory allocations");
-    assert!(stats.alloc_count() > 0, "Should count allocations");
+    assert!(metadata.width() > 0);
+    assert!(metadata.height() > 0);
+    assert!(!frames.is_empty());
 }
 
 #[test]
 fn corpus_simple_gifs() {
-    // Test simple GIFs from local corpus
     let simple_files = ["sample_1.gif", "alpha_gif_a.gif"];
 
     for filename in simple_files {
@@ -349,20 +333,11 @@ fn corpus_simple_gifs() {
         assert!(path.exists(), "{} should exist in local corpus", filename);
 
         let data = fs::read(&path).expect("Failed to read file");
-        let limits = Limits::default();
+        let out =
+            decode_gif(&data).unwrap_or_else(|e| panic!("Should decode {}: {:?}", filename, e));
 
-        let (metadata, frames, _stats) = decode_gif(&data, limits, &Unstoppable)
-            .unwrap_or_else(|e| panic!("Should decode {}: {:?}", filename, e));
-
-        assert!(metadata.width > 0);
-        assert!(metadata.height > 0);
-        eprintln!(
-            "Simple GIF OK: {} ({}x{}, {} frames)",
-            filename,
-            metadata.width,
-            metadata.height,
-            frames.len()
-        );
+        assert!(out.metadata().width() > 0);
+        assert!(out.metadata().height() > 0);
     }
 }
 
@@ -375,33 +350,26 @@ fn corpus_transparency_handling() {
     );
 
     let data = fs::read(&path).expect("Failed to read file");
-    let limits = Limits::default();
+    let out = decode_gif(&data).expect("Should decode alpha GIF");
+    let metadata = out.metadata();
+    let frames = out.frames();
 
-    let (metadata, frames, _stats) =
-        decode_gif(&data, limits, &Unstoppable).expect("Should decode alpha GIF");
-
-    assert!(metadata.width > 0);
-    assert!(metadata.height > 0);
+    assert!(metadata.width() > 0);
+    assert!(metadata.height() > 0);
     assert!(!frames.is_empty());
 
-    // Check for transparent pixels (alpha < 255)
     let mut has_transparency = false;
-    for frame in &frames {
-        for pixel in &frame.pixels {
-            if pixel.a < 255 {
-                has_transparency = true;
-                break;
-            }
-        }
-        if has_transparency {
+    for frame in frames {
+        if frame.as_rgba().iter().any(|p| p.a < 255) {
+            has_transparency = true;
             break;
         }
     }
 
     eprintln!(
         "Transparency test: {}x{}, {} frames, has_transparency={}",
-        metadata.width,
-        metadata.height,
+        metadata.width(),
+        metadata.height(),
         frames.len(),
         has_transparency
     );
@@ -409,7 +377,6 @@ fn corpus_transparency_handling() {
 
 #[test]
 fn corpus_memory_limits_respected() {
-    // Use an animation file with restrictive limits
     let path = Path::new(LOCAL_CORPUS).join("large-gif-anim-full-frame-replace.gif");
     assert!(
         path.exists(),
@@ -417,26 +384,13 @@ fn corpus_memory_limits_respected() {
     );
 
     let data = fs::read(&path).expect("Failed to read file");
-
-    // Set very restrictive memory limit (1 KB) - too small for any meaningful GIF
-    let limits = Limits::default().max_memory(1024);
-
-    let result = decode_gif(&data, limits, &Unstoppable);
-
-    // Should fail due to memory limits
+    let cfg = GifDecoderConfig::new().with_limits(Limits::default().with_max_memory(1024));
+    let result = decode_gif_with(&data, &cfg, None);
     assert!(result.is_err(), "Should fail with restrictive memory limit");
-
-    eprintln!("Memory limits test OK: decode correctly rejected with limit");
 }
 
-// ============================================================================
-// GIF Bomb Tests - verify our limits protect against malicious inputs
-// ============================================================================
-
-/// Path to bomb test files
 const BOMBS_CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/bombs");
 
-/// Test that dimension bombs are rejected before allocation
 #[test]
 fn bomb_dimension_65535x65535() {
     let path = Path::new(BOMBS_CORPUS).join("dimension_bomb.gif");
@@ -446,11 +400,7 @@ fn bomb_dimension_65535x65535() {
     );
 
     let data = fs::read(&path).expect("Failed to read bomb file");
-    let limits = Limits::default(); // Default limits: 16384x16384 max
-
-    let result = decode_gif(&data, limits, &Unstoppable);
-
-    // Should fail with DimensionsTooLarge error
+    let result = decode_gif(&data);
     assert!(result.is_err(), "Dimension bomb should be rejected");
 
     let err = result.unwrap_err();
@@ -460,13 +410,8 @@ fn bomb_dimension_65535x65535() {
         "Error should mention dimensions: {}",
         err_str
     );
-
-    // Critical: should NOT have allocated 65535*65535*4 = 17GB+ of memory
-    // The error is thrown early before large allocation, which is the important property
-    eprintln!("Dimension bomb test OK: rejected with error before large allocation");
 }
 
-/// Test that slightly-over-limit dimensions are rejected
 #[test]
 fn bomb_large_dimensions() {
     let path = Path::new(BOMBS_CORPUS).join("large_dimensions.gif");
@@ -476,61 +421,44 @@ fn bomb_large_dimensions() {
     );
 
     let data = fs::read(&path).expect("Failed to read file");
-    let limits = Limits::default(); // 16384x16384 max
-
-    let result = decode_gif(&data, limits, &Unstoppable);
-
-    // 16385x16385 should be rejected (just over 16384 limit)
+    let result = decode_gif(&data);
     assert!(
         result.is_err(),
         "16385x16385 should exceed default 16384x16384 limit"
     );
-
-    eprintln!("Large dimensions test OK: 16385x16385 rejected");
 }
 
-/// Test that we can decode tiny valid GIF (sanity check)
 #[test]
 fn bomb_tiny_valid_sanity() {
     let path = Path::new(BOMBS_CORPUS).join("tiny_valid.gif");
     assert!(path.exists(), "tiny_valid.gif should exist in bombs corpus");
 
     let data = fs::read(&path).expect("Failed to read file");
-    let limits = Limits::default();
-
-    // This should succeed - it's a valid 2x2 GIF
-    let result = decode_gif(&data, limits, &Unstoppable);
+    let result = decode_gif(&data);
 
     match result {
-        Ok((metadata, _frames, _stats)) => {
-            assert_eq!(metadata.width, 2);
-            assert_eq!(metadata.height, 2);
-            eprintln!("Tiny valid GIF OK: 2x2");
+        Ok(out) => {
+            assert_eq!(out.metadata().width(), 2);
+            assert_eq!(out.metadata().height(), 2);
         }
         Err(e) => {
-            // The tiny GIF might have malformed LZW, that's okay for this test
             eprintln!("Tiny valid GIF decode error (may be expected): {:?}", e);
         }
     }
 }
 
-/// Test that total pixel limit catches bombs that fit dimension limits individually
 #[test]
 fn bomb_total_pixels_limit() {
-    // Create a GIF that's 10000x10000 = 100 megapixels
-    // This fits dimension limits (16384); the test sets an explicit 50 MP limit (below it) to trip the total-pixel guard.
     let mut data = Vec::new();
     data.extend_from_slice(b"GIF89a");
-    data.extend_from_slice(&10000u16.to_le_bytes()); // width
-    data.extend_from_slice(&10000u16.to_le_bytes()); // height
-    data.extend_from_slice(&[0x00, 0x00, 0x00]); // packed, bg, aspect
-    data.push(0x3B); // trailer
+    data.extend_from_slice(&10000u16.to_le_bytes());
+    data.extend_from_slice(&10000u16.to_le_bytes());
+    data.extend_from_slice(&[0x00, 0x00, 0x00]);
+    data.push(0x3B);
 
-    // Set total pixel limit to 50 megapixels
-    let limits = Limits::default().max_total_pixels(50_000_000);
-
-    let result = decode_gif(&data, limits, &Unstoppable);
-
+    let cfg =
+        GifDecoderConfig::new().with_limits(Limits::default().with_max_total_pixels(50_000_000));
+    let result = decode_gif_with(&data, &cfg, None);
     assert!(
         result.is_err(),
         "100 megapixel image should exceed 50MP limit"
@@ -543,44 +471,21 @@ fn bomb_total_pixels_limit() {
         "Error should mention pixels: {}",
         err_str
     );
-
-    eprintln!("Total pixels limit test OK: 100MP rejected with 50MP limit");
 }
 
-/// Test decompression ratio limit (zip bomb protection)
 #[test]
 fn bomb_decompression_ratio() {
-    // A real decompression bomb would have high compression ratio
-    // For now, test that the limit mechanism works with restrictive settings
-    let limits = Limits::default().max_decompression_ratio(1.5); // Very restrictive
-
-    // Use a normal corpus file which should have reasonable compression
+    let cfg =
+        GifDecoderConfig::new().with_limits(Limits::default().with_max_decompression_ratio(1.5));
     let path = Path::new(LOCAL_CORPUS).join("sample_1.gif");
     assert!(path.exists(), "sample_1.gif should exist in local corpus");
 
     let data = fs::read(&path).expect("Failed to read file");
-    let result = decode_gif(&data, limits, &Unstoppable);
-
-    // With 1.5x ratio limit, most GIFs should fail (they typically compress well)
-    // This verifies the check is actually being performed
-    match result {
-        Err(err) => {
-            let err_str = format!("{:?}", err);
-            eprintln!(
-                "Decompression ratio test: rejected with restrictive limit (expected): {}",
-                err_str
-            );
-        }
-        Ok(_) => {
-            eprintln!("Decompression ratio test: file has low compression ratio, passed");
-        }
-    }
+    let _ = decode_gif_with(&data, &cfg, None);
 }
 
-/// Test animated GIF files from local corpus
 #[test]
 fn local_corpus_animated() {
-    // Animated GIFs in local corpus
     let anim_files = [
         "any-disposal.gif",
         "mixed-disposal.gif",
@@ -597,29 +502,12 @@ fn local_corpus_animated() {
         }
 
         let data = fs::read(&path).expect("Failed to read file");
-        let limits = Limits::default();
-
-        match decode_gif(&data, limits, &Unstoppable) {
-            Ok((metadata, frames, _)) => {
-                eprintln!(
-                    "  OK: {} ({}x{}, {} frames)",
-                    filename,
-                    metadata.width,
-                    metadata.height,
-                    frames.len()
-                );
-            }
-            Err(e) => {
-                panic!("Failed to decode {}: {:?}", filename, e);
-            }
-        }
+        decode_gif(&data).unwrap_or_else(|e| panic!("Failed to decode {}: {:?}", filename, e));
     }
 }
 
-/// Test static/simple GIF files from local corpus
 #[test]
 fn local_corpus_static() {
-    // Static GIFs in local corpus
     let static_files = ["sample_1.gif", "alpha_gif_a.gif"];
 
     for filename in static_files {
@@ -629,21 +517,6 @@ fn local_corpus_static() {
         }
 
         let data = fs::read(&path).expect("Failed to read file");
-        let limits = Limits::default();
-
-        match decode_gif(&data, limits, &Unstoppable) {
-            Ok((metadata, frames, _)) => {
-                eprintln!(
-                    "  OK: {} ({}x{}, {} frames)",
-                    filename,
-                    metadata.width,
-                    metadata.height,
-                    frames.len()
-                );
-            }
-            Err(e) => {
-                panic!("Failed to decode {}: {:?}", filename, e);
-            }
-        }
+        decode_gif(&data).unwrap_or_else(|e| panic!("Failed to decode {}: {:?}", filename, e));
     }
 }

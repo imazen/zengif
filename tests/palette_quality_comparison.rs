@@ -6,9 +6,7 @@ use fast_ssim2::PixelSlice;
 use imgref::ImgVec;
 use std::fs;
 use std::path::Path;
-use zengif::{
-    Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Rgba, Unstoppable,
-};
+use zengif::{Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Rgba};
 
 struct QualityResult {
     name: String,
@@ -25,19 +23,18 @@ struct QualityResult {
 
 fn decode_to_frames(data: &[u8]) -> Option<(u16, u16, Vec<Vec<Rgba>>)> {
     let cursor = std::io::Cursor::new(data);
-    let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).ok()?;
+    let mut decoder = Decoder::new(cursor, Limits::none(), None).ok()?;
     let metadata = decoder.metadata().clone();
 
     let mut frames = Vec::new();
-    while let Some(frame) = decoder.next_frame().ok()? {
-        frames.push(frame.pixels.clone());
+    while let Some(frame) = decoder.next_frame(None).ok()? {
+        frames.push(frame.as_rgba().to_vec());
     }
 
-    Some((metadata.width, metadata.height, frames))
+    Some((metadata.width(), metadata.height(), frames))
 }
 
 fn compute_ssim2(original: &[Rgba], encoded: &[Rgba], width: usize, height: usize) -> f64 {
-    // Convert to RGB arrays for fast-ssim2
     let orig_rgb: Vec<rgb::Rgb<u8>> = original
         .iter()
         .map(|p| rgb::Rgb::new(p.r, p.g, p.b))
@@ -61,59 +58,36 @@ fn test_gif_quality(path: &Path) -> Option<QualityResult> {
     let name = path.file_name()?.to_string_lossy().to_string();
     let data = fs::read(path).ok()?;
 
-    // Decode original
     let (width, height, original_frames) = decode_to_frames(&data)?;
     if original_frames.is_empty() {
         return None;
     }
     let frame_count = original_frames.len();
 
-    // Prepare frame inputs
-    let frame_inputs: Vec<FrameInput> = original_frames
+    let frame_inputs: Vec<FrameInput<'_>> = original_frames
         .iter()
-        .map(|pixels| FrameInput::new(width, height, 10, pixels.clone()))
+        .map(|pixels| FrameInput::from_rgba(width, height, 10, pixels).unwrap())
         .collect();
 
-    // Encode with shared palette
-    // Encode with shared palette
-    let output_shared = {
-        let config = EncoderConfig::new()
-            .repeat(Repeat::Infinite)
-            .shared_palette(true);
-        let limits = Limits::none();
-        let mut encoder = EncodeRequest::new(&config, width, height)
-            .limits(&limits)
-            .stop(&Unstoppable)
-            .build()
-            .ok()?;
-        for frame in &frame_inputs {
-            encoder.add_frame(frame.clone()).ok()?;
-        }
-        encoder.finish().ok()?
-    };
+    let cfg_shared = EncoderConfig::new()
+        .with_repeat(Repeat::Infinite)
+        .with_shared_palette(true)
+        .with_limits(Limits::none());
+    let output_shared = EncodeRequest::new(&cfg_shared)
+        .encode_frames(&frame_inputs)
+        .ok()?;
 
-    // Encode with per-frame palette
-    let output_perframe = {
-        let config = EncoderConfig::new()
-            .repeat(Repeat::Infinite)
-            .shared_palette(false);
-        let limits = Limits::none();
-        let mut encoder = EncodeRequest::new(&config, width, height)
-            .limits(&limits)
-            .stop(&Unstoppable)
-            .build()
-            .ok()?;
-        for frame in &frame_inputs {
-            encoder.add_frame(frame.clone()).ok()?;
-        }
-        encoder.finish().ok()?
-    };
+    let cfg_perframe = EncoderConfig::new()
+        .with_repeat(Repeat::Infinite)
+        .with_shared_palette(false)
+        .with_limits(Limits::none());
+    let output_perframe = EncodeRequest::new(&cfg_perframe)
+        .encode_frames(&frame_inputs)
+        .ok()?;
 
-    // Decode both outputs
-    let (_, _, shared_frames) = decode_to_frames(&output_shared)?;
-    let (_, _, perframe_frames) = decode_to_frames(&output_perframe)?;
+    let (_, _, shared_frames) = decode_to_frames(output_shared.data())?;
+    let (_, _, perframe_frames) = decode_to_frames(output_perframe.data())?;
 
-    // Compute SSIM2 for each frame
     let w = width as usize;
     let h = height as usize;
 
@@ -152,8 +126,8 @@ fn test_gif_quality(path: &Path) -> Option<QualityResult> {
         width,
         height,
         frame_count,
-        shared_size: output_shared.len(),
-        perframe_size: output_perframe.len(),
+        shared_size: output_shared.data().len(),
+        perframe_size: output_perframe.data().len(),
         shared_ssim2_avg: shared_avg,
         shared_ssim2_worst: shared_worst,
         perframe_ssim2_avg: perframe_avg,

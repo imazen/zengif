@@ -325,7 +325,8 @@ pub(crate) fn walk(
                     .map(|(at, _, _)| *at),
             );
         }
-        if let Ok((p, Some(at))) = crate::detect::probe_located(data, limits, stop)
+        let probe_pulse = how_far::StopOnly::borrowed(stop);
+        if let Ok((p, Some(at))) = crate::detect::probe_located(data, limits, Some(&probe_pulse))
             && p.is_animated
         {
             facts.netscape_used.insert(at);

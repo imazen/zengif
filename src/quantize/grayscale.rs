@@ -21,7 +21,7 @@
 use alloc::vec::Vec;
 
 use super::QuantizedFrame;
-use crate::types::Rgba;
+use crate::types::{Palette, Rgba, is_gif_transparent};
 
 /// An exact grayscale palette plus the value→index lookup table used to remap
 /// frames against it.
@@ -61,7 +61,7 @@ impl GrayPalette {
 
         for &frame in frames {
             for &p in frame {
-                if p.a == 0 {
+                if is_gif_transparent(p.a) {
                     // Transparent pixels carry no gray level; they map to the
                     // reserved transparent slot regardless of their RGB.
                     saw_transparent = true;
@@ -161,7 +161,7 @@ impl GrayPalette {
         match self.transparent_index {
             Some(ti) => {
                 for &p in pixels {
-                    if p.a == 0 {
+                    if is_gif_transparent(p.a) {
                         indexed.push(ti);
                     } else {
                         indexed.push(self.lut[p.r as usize]);
@@ -175,9 +175,11 @@ impl GrayPalette {
             }
         }
 
+        let palette =
+            Palette::from_rgb_bytes(&self.palette).expect("GrayPalette builds 1..=256 RGB triples");
         QuantizedFrame {
-            palette: self.palette.clone(),
-            pixels: indexed,
+            palette,
+            indices: indexed,
             transparent_index: self.transparent_index,
         }
     }
@@ -209,20 +211,22 @@ mod tests {
 
         // Palette holds exactly the distinct gray levels (no transparent slot
         // since the frame is fully opaque), each as an [g, g, g] triple.
-        assert_eq!(qf.palette.len() % 3, 0);
-        let levels = qf.palette.len() / 3;
+        let levels = qf.palette().len();
         assert_eq!(levels, 64);
-        assert!(qf.transparent_index.is_none());
+        assert!(qf.transparent_index().is_none());
 
         // Every entry is a true gray, and round-tripping each pixel through its
         // index reproduces the original value exactly (lossless).
-        for tri in qf.palette.as_chunks::<3>().0.iter() {
+        for tri in qf.palette().entries() {
             assert_eq!(tri[0], tri[1]);
             assert_eq!(tri[1], tri[2]);
         }
-        for (i, &idx) in qf.pixels.iter().enumerate() {
-            let base = idx as usize * 3;
-            assert_eq!(qf.palette[base], pixels[i].r, "pixel {i} mismatched");
+        for (i, &idx) in qf.indices().iter().enumerate() {
+            assert_eq!(
+                qf.palette().get(idx).unwrap()[0],
+                pixels[i].r,
+                "pixel {i} mismatched"
+            );
         }
     }
 
@@ -243,14 +247,15 @@ mod tests {
         let qf = try_quantize_frame(&pixels).expect("grayscale with transparency");
 
         let ti = qf
-            .transparent_index
+            .transparent_index()
             .expect("a transparent slot is reserved");
         assert_eq!(
-            qf.pixels[0], ti,
+            qf.indices()[0],
+            ti,
             "transparent pixel maps to the transparent slot"
         );
         // Opaque gray pixels do NOT use the transparent index.
-        assert!(qf.pixels[1..].iter().all(|&idx| idx != ti));
+        assert!(qf.indices()[1..].iter().all(|&idx| idx != ti));
     }
 
     #[test]
@@ -287,7 +292,7 @@ mod tests {
         // Each frame remaps exactly against the shared palette.
         let qa = pal.remap(&frame_a);
         assert!(
-            qa.pixels.iter().all(|&idx| {
+            qa.indices().iter().all(|&idx| {
                 let base = idx as usize * 3;
                 pal.palette_bytes()[base] == 0
             }),

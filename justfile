@@ -83,7 +83,6 @@ feature-check:
     cargo test --features color_quant
     cargo test --features imgref-interop
     cargo test --features zenquant
-    cargo test --features zencodec
 
 # === Fuzzing (requires nightly: rustup install nightly) ===
 

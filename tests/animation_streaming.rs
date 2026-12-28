@@ -8,7 +8,7 @@
     feature = "std",
     any(
         feature = "zenquant",
-        feature = "quantette",
+        feature = "__quantette",
         feature = "imagequant",
         feature = "quantizr",
         feature = "color_quant"

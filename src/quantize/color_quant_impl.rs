@@ -1,122 +1,223 @@
-//! ColorQuant quantizer backend.
+//! Stateless `color_quant` (NeuQuant) quantizer backend with fallible allocation and cancellation.
 
-use super::{QuantizeConfig, QuantizedFrame, QuantizerTrait, compute_sample_indices};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use super::{
+    QuantizeConfig, QuantizedFrame, Quantizer, SharedPaletteRemapper, compute_sample_indices,
+    view_to_rgba,
+};
 use crate::error::{GifError, Result};
-use crate::types::Rgba;
-use enough::Stop;
+use crate::types::{Palette, PaletteRef, is_gif_transparent};
+use how_far::Pulse;
 use whereat::at;
+use zenpixels::PixelView;
 
 pub(crate) fn color_quant_sample_factor(quality: u8) -> i32 {
-    i32::from(100 - quality.clamp(1, 100)) * 29 / 99 + 1
+    let quality = quality.clamp(1, 100);
+    30 - ((i32::from(quality) - 1) * 29 / 99)
 }
 
-/// ColorQuant-based quantizer.
-///
-/// Uses the color_quant library with the NEUQUANT algorithm.
-/// MIT licensed, fast neural network-based quantization.
-pub struct ColorQuantQuantizer {
-    /// Cached palette for shared palette mode.
-    shared_palette: Option<Vec<u8>>,
-}
+/// Stateless, thread-safe `color_quant` (NeuQuant) quantizer (`Send + Sync + Clone`).
+#[derive(Debug, Clone, Default)]
+pub struct ColorQuantQuantizer;
 
 impl ColorQuantQuantizer {
-    /// Create a new color_quant-based quantizer.
-    pub fn new() -> Self {
-        Self {
-            shared_palette: None,
-        }
+    /// Create a new `color_quant` quantizer.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
     }
 
-    /// Find the most transparent color index in a palette (RGBA format).
     fn find_transparent_index(palette_rgba: &[u8]) -> Option<u8> {
         palette_rgba
-            .chunks(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
-            .filter(|(_, c)| c.len() == 4 && c[3] < 128)
+            .filter(|(_, c)| is_gif_transparent(c[3]))
             .max_by_key(|(_, c)| 255 - c[3])
             .map(|(i, _)| i as u8)
     }
 
-    /// Convert RGBA palette to RGB palette bytes.
-    fn rgba_to_rgb(palette_rgba: &[u8]) -> Vec<u8> {
-        palette_rgba
-            .chunks(4)
-            .flat_map(|c| [c[0], c[1], c[2]])
-            .collect()
+    fn palette_from_rgba(palette_rgba: &[u8]) -> Result<Palette> {
+        let entries: Vec<[u8; 3]> = palette_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| [c[0], c[1], c[2]])
+            .collect();
+        Palette::new(entries)
     }
 }
 
-impl Default for ColorQuantQuantizer {
-    fn default() -> Self {
-        Self::new()
-    }
+struct ColorQuantRemapper {
+    palette: Palette,
+    palette_rgba: Vec<u8>,
+    transparent_index: Option<u8>,
 }
 
-impl QuantizerTrait for ColorQuantQuantizer {
-    fn quantize_frame(
+impl SharedPaletteRemapper for ColorQuantRemapper {
+    fn palette(&self) -> PaletteRef<'_> {
+        self.palette.as_ref()
+    }
+
+    fn transparent_index(&self) -> Option<u8> {
+        self.transparent_index
+    }
+
+    fn remap(
         &mut self,
-        pixels: &[Rgba],
-        _width: u16,
-        _height: u16,
-        _background: Option<&[Rgba]>,
+        view: PixelView<'_>,
+        _background: Option<PixelView<'_>>,
+        _config: &QuantizeConfig,
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<QuantizedFrame> {
+        let active = pulse.unwrap_or(&how_far::NoPulse);
+        let pixels = view_to_rgba(&view, active)?;
+        let mut indexed = Vec::new();
+        indexed.try_reserve_exact(pixels.len()).map_err(|_| {
+            at!(GifError::AllocationFailed {
+                requested: pixels.len() as u64,
+            })
+        })?;
+
+        let ti = self.transparent_index;
+        for chunk in pixels.chunks(2048) {
+            active.check().map_err(|r| at!(GifError::Cancelled(r)))?;
+            for p in chunk {
+                if is_gif_transparent(p.a)
+                    && let Some(t) = ti
+                {
+                    indexed.push(t);
+                    continue;
+                }
+                let mut best_idx = 0u8;
+                let mut best_dist = u32::MAX;
+                for (i, pc) in self.palette_rgba.as_chunks::<4>().0.iter().enumerate() {
+                    if !is_gif_transparent(p.a) && is_gif_transparent(pc[3]) {
+                        continue;
+                    }
+                    let dr = (i32::from(p.r) - i32::from(pc[0])).unsigned_abs();
+                    let dg = (i32::from(p.g) - i32::from(pc[1])).unsigned_abs();
+                    let db = (i32::from(p.b) - i32::from(pc[2])).unsigned_abs();
+                    let da = (i32::from(p.a) - i32::from(pc[3])).unsigned_abs();
+                    let dist = dr * dr + dg * dg + db * db + da * da;
+                    if dist < best_dist {
+                        best_dist = dist;
+                        best_idx = i as u8;
+                        if dist == 0 {
+                            break;
+                        }
+                    }
+                }
+                indexed.push(best_idx);
+            }
+        }
+
+        Ok(QuantizedFrame {
+            palette: self.palette.clone(),
+            indices: indexed,
+            transparent_index: ti,
+        })
+    }
+}
+
+impl Quantizer for ColorQuantQuantizer {
+    fn name(&self) -> &str {
+        "color_quant"
+    }
+
+    fn quantize(
+        &self,
+        view: PixelView<'_>,
         config: &QuantizeConfig,
+        pulse: Option<&dyn Pulse>,
     ) -> Result<QuantizedFrame> {
         use color_quant::NeuQuant;
 
-        // Convert pixels to RGBA bytes
-        let pixel_bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
-
-        // sampling_factor: 1 = best quality (slowest), 30 = fastest
-        // Map quality 1-100 to sampling_factor 30-1
+        let active = pulse.unwrap_or(&how_far::NoPulse);
+        let pixels = view_to_rgba(&view, active)?;
+        let pixel_bytes: &[u8] = bytemuck::cast_slice(&pixels);
         let sampling_factor = color_quant_sample_factor(config.quality);
 
-        let nq = NeuQuant::new(sampling_factor, 256, &pixel_bytes);
+        active.check().map_err(|r| at!(GifError::Cancelled(r)))?;
+        let nq = NeuQuant::new(sampling_factor, 256, pixel_bytes);
         let palette_rgba = nq.color_map_rgba();
 
-        let indexed: Vec<u8> = pixel_bytes
-            .chunks(4)
-            .map(|pix| nq.index_of(pix) as u8)
-            .collect();
+        let mut indexed = Vec::new();
+        indexed.try_reserve_exact(pixels.len()).map_err(|_| {
+            at!(GifError::AllocationFailed {
+                requested: pixels.len() as u64,
+            })
+        })?;
+        for chunk in pixel_bytes.chunks(8192 * 4) {
+            active.check().map_err(|r| at!(GifError::Cancelled(r)))?;
+            for pix in chunk.as_chunks::<4>().0 {
+                indexed.push(nq.index_of(pix) as u8);
+            }
+        }
 
         Ok(QuantizedFrame {
-            palette: Self::rgba_to_rgb(&palette_rgba),
-            pixels: indexed,
+            palette: Self::palette_from_rgba(&palette_rgba)?,
+            indices: indexed,
             transparent_index: Self::find_transparent_index(&palette_rgba),
         })
     }
 
     fn build_shared_palette(
-        &mut self,
-        frames: &[&[Rgba]],
-        _width: u16,
-        _height: u16,
+        &self,
+        frames: &[PixelView<'_>],
         config: &QuantizeConfig,
-        stop: &dyn Stop,
-    ) -> Result<Vec<u8>> {
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<Box<dyn SharedPaletteRemapper>> {
         use color_quant::NeuQuant;
 
-        stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
+        let active = pulse.unwrap_or(&how_far::NoPulse);
+        active.check().map_err(|r| at!(GifError::Cancelled(r)))?;
 
-        // Collect pixels from sampled frames
         let sample_indices = compute_sample_indices(frames.len(), config.max_palette_frames);
-        let mut all_pixels: Vec<u8> = Vec::new();
-
+        let mut total_bytes = 0usize;
         for &idx in &sample_indices {
-            stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
+            let v = &frames[idx];
+            let frame_bytes = (v.width() as usize)
+                .checked_mul(v.height() as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| {
+                    at!(GifError::AllocationFailed {
+                        requested: u64::MAX
+                    })
+                })?;
+            total_bytes = total_bytes.checked_add(frame_bytes).ok_or_else(|| {
+                at!(GifError::AllocationFailed {
+                    requested: u64::MAX
+                })
+            })?;
+        }
 
-            let frame_pixels = frames[idx];
-            for p in frame_pixels {
-                all_pixels.extend_from_slice(&[p.r, p.g, p.b, p.a]);
+        let mut all_pixels: Vec<u8> = Vec::new();
+        all_pixels.try_reserve_exact(total_bytes).map_err(|_| {
+            at!(GifError::AllocationFailed {
+                requested: total_bytes as u64,
+            })
+        })?;
+
+        let mut any_transparent = false;
+        for &idx in &sample_indices {
+            active.check().map_err(|r| at!(GifError::Cancelled(r)))?;
+            let pixels = view_to_rgba(&frames[idx], active)?;
+            if !any_transparent && pixels.iter().any(|p| is_gif_transparent(p.a)) {
+                any_transparent = true;
             }
+            all_pixels.extend_from_slice(bytemuck::cast_slice(&pixels));
         }
 
         let sampling_factor = color_quant_sample_factor(config.quality);
         let needs_transparent = config.use_background
-            && (frames.len() > 1
-                || config.force_transparent
-                || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
+            && (frames.len() > 1 || config.force_transparent || any_transparent);
         let colors = if needs_transparent { 255 } else { 256 };
 
+        active.check().map_err(|r| at!(GifError::Cancelled(r)))?;
         let nq = NeuQuant::new(sampling_factor, colors, &all_pixels);
         let mut palette_rgba = nq.color_map_rgba();
         if needs_transparent
@@ -125,91 +226,14 @@ impl QuantizerTrait for ColorQuantQuantizer {
         {
             palette_rgba.extend_from_slice(&[0, 0, 0, 0]);
         }
-        let palette_rgb = Self::rgba_to_rgb(&palette_rgba);
 
-        self.shared_palette = Some(palette_rgba);
+        let palette = Self::palette_from_rgba(&palette_rgba)?;
+        let transparent_index = Self::find_transparent_index(&palette_rgba);
 
-        Ok(palette_rgb)
-    }
-
-    fn quantize_frame_with_palette(
-        &mut self,
-        pixels: &[Rgba],
-        _width: u16,
-        _height: u16,
-        _background: Option<&[Rgba]>,
-        _config: &QuantizeConfig,
-    ) -> Result<QuantizedFrame> {
-        let palette_rgba = self.shared_palette.as_ref().ok_or_else(|| {
-            at!(GifError::QuantizationFailed {
-                message: "no shared palette - call build_shared_palette first"
-            })
-        })?;
-
-        // NeuQuant doesn't support remapping with a pre-built palette,
-        // so we do manual nearest-color lookup
-        let pixel_bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
-
-        let transparent_index = Self::find_transparent_index(palette_rgba);
-
-        // Use the shared palette's RGBA data to create a lookup
-        // For each pixel, find the closest color in the shared palette
-        let indexed: Vec<u8> = pixel_bytes
-            .chunks(4)
-            .map(|pix| {
-                if pix[3] < 128
-                    && let Some(ti) = transparent_index
-                {
-                    return ti;
-                }
-                // Find closest opaque color in palette
-                let mut best_idx = 0u8;
-                let mut best_dist = u32::MAX;
-                for (i, pc) in palette_rgba.chunks(4).enumerate() {
-                    if pix[3] >= 128 && pc[3] < 128 {
-                        continue;
-                    }
-                    let dr = (pix[0] as i32 - pc[0] as i32).unsigned_abs();
-                    let dg = (pix[1] as i32 - pc[1] as i32).unsigned_abs();
-                    let db = (pix[2] as i32 - pc[2] as i32).unsigned_abs();
-                    let da = (pix[3] as i32 - pc[3] as i32).unsigned_abs();
-                    let dist = dr * dr + dg * dg + db * db + da * da;
-                    if dist < best_dist {
-                        best_dist = dist;
-                        best_idx = i as u8;
-                    }
-                }
-                best_idx
-            })
-            .collect();
-
-        Ok(QuantizedFrame {
-            palette: Self::rgba_to_rgb(palette_rgba),
-            pixels: indexed,
+        Ok(Box::new(ColorQuantRemapper {
+            palette,
+            palette_rgba,
             transparent_index,
-        })
-    }
-
-    fn reset(&mut self) {
-        self.shared_palette = None;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn color_quant_quantize_single_frame() {
-        let mut quantizer = ColorQuantQuantizer::new();
-        let config = QuantizeConfig::default();
-
-        let pixels = vec![Rgba::rgb(255, 0, 0); 16];
-        let result = quantizer
-            .quantize_frame(&pixels, 4, 4, None, &config)
-            .expect("quantization should succeed");
-
-        assert!(!result.palette.is_empty());
-        assert_eq!(result.pixels.len(), 16);
+        }))
     }
 }

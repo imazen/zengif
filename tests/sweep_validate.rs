@@ -16,7 +16,7 @@
     feature = "std",
     any(
         feature = "zenquant",
-        feature = "quantette",
+        feature = "__quantette",
         feature = "imagequant",
         feature = "quantizr",
         feature = "color_quant"
@@ -26,13 +26,13 @@
 use zencodec::encode::EncoderConfig as _;
 use zencodec::estimate::ImageCharacteristics;
 use zengif::sweep::{QualityGrid, SweepAxes, SweepVariant, fingerprint, plan};
-use zengif::{FrameInput, GifEncoderConfig, Limits, Rgba, decode_gif, encode_gif};
+use zengif::{
+    EncodeRequest, FrameInput, GifDecoderConfig, GifEncoderConfig, Limits, Rgba, decode_gif_with,
+};
 use zenpixels::PixelFormat;
 
 fn adapter(variant: &SweepVariant) -> GifEncoderConfig {
-    let mut config = GifEncoderConfig::new();
-    *config.inner_mut() = variant.build();
-    config
+    variant.build()
 }
 
 fn px(r: u8, g: u8, b: u8) -> Rgba {
@@ -104,16 +104,12 @@ fn corpus() -> Vec<Image> {
 }
 
 fn encode_cell(v: &zengif::sweep::SweepVariant, img: &Image) -> Vec<u8> {
-    let frame = FrameInput::new(img.w, img.h, 0, img.pixels.clone());
-    encode_gif(
-        vec![frame],
-        img.w,
-        img.h,
-        v.build(),
-        Limits::none(),
-        &enough::Unstoppable,
-    )
-    .unwrap_or_else(|e| panic!("encode failed on {}: {e:?}", img.name))
+    let frame = FrameInput::from_rgba(img.w, img.h, 0, &img.pixels).unwrap();
+    let cfg = v.build().with_limits(Limits::none());
+    EncodeRequest::new(&cfg)
+        .encode_frame(frame)
+        .unwrap_or_else(|e| panic!("encode failed on {}: {e:?}", img.name))
+        .into_vec()
 }
 
 #[test]
@@ -152,13 +148,18 @@ fn sweep_cells_decode_and_steps_are_live() {
                 img.name
             );
             let gif = encode_cell(&cell.variant, img);
-            // Pattern 14: every cell must decode.
-            match decode_gif(&gif, Limits::none(), &enough::Unstoppable) {
-                Ok((meta, frames, _stats)) => {
-                    if (meta.width, meta.height) != (img.w, img.h) {
+            let dec_cfg = GifDecoderConfig::new().with_limits(Limits::none());
+            match decode_gif_with(&gif, &dec_cfg, None) {
+                Ok(out) => {
+                    let meta = out.metadata();
+                    let frames = out.frames();
+                    if (meta.width(), meta.height()) != (img.w, img.h) {
                         failures.push(format!(
                             "DIMS: {} on {}: {}x{}",
-                            cell.id, img.name, meta.width, meta.height
+                            cell.id,
+                            img.name,
+                            meta.width(),
+                            meta.height()
                         ));
                     }
                     if frames.len() != 1 {
@@ -211,8 +212,9 @@ fn sweep_cells_decode_and_steps_are_live() {
         };
         let img = &images[0]; // bands256: 6 distinct colors
         let gif = encode_cell(&v, img);
-        let (_, frames, _) = decode_gif(&gif, Limits::none(), &enough::Unstoppable).unwrap();
-        let decoded = &frames[0].pixels;
+        let dec_cfg = GifDecoderConfig::new().with_limits(Limits::none());
+        let out = decode_gif_with(&gif, &dec_cfg, None).unwrap();
+        let decoded = out.frames()[0].as_rgba();
         if decoded.len() != img.pixels.len()
             || decoded
                 .iter()
@@ -298,8 +300,7 @@ fn resolved_variants_match_the_adapter_across_effort_decode_and_custom_params() 
     let params = EncodeParams::new().with_effort(Effort::codec_specific(12_000));
     let native = variant.resolve(&params, &image).unwrap();
     let sampled = fingerprint(native.clone());
-    let mut reused = GifEncoderConfig::new();
-    *reused.inner_mut() = native;
+    let reused = native;
     let point = reused.try_resolve_operating_point(&image).unwrap();
     assert_eq!(point.resolved_fingerprint(), Some(sampled));
     assert_eq!(point.effective_native_effort(), Some(12_000));
@@ -336,10 +337,8 @@ fn each_effective_expert_override_changes_the_digest() {
     transparency.use_transparency = Some(true);
     let image = ImageCharacteristics::new(40, 30, PixelFormat::RGBA8_SRGB);
     for params in [quality, dithering, transparency] {
-        let native = variant.build_with_internal_params(params);
-        let mut config = GifEncoderConfig::new();
-        *config.inner_mut() = native.clone();
-        let digest = fingerprint(native);
+        let config = variant.build_with_internal_params(params);
+        let digest = fingerprint(config.clone());
         assert_ne!(digest, base);
         assert_eq!(
             config

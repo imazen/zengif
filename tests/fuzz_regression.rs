@@ -9,20 +9,13 @@
 use std::io::Cursor;
 use std::path::Path;
 use zengif::{
-    Decoder, EncoderConfig, FrameInput, Limits, Repeat, Unstoppable, decode_gif, encode_gif,
+    Decoder, EncodeRequest, EncoderConfig, FrameInput, GifDecoderConfig, Limits, Repeat,
+    decode_gif_with,
 };
 use zenutils_fuzz::RegressionSuite;
 
-/// Lower bound on the replayable seed corpus committed under `fuzz/regression/`.
-///
-/// `RegressionSuite` treats a missing or empty seed directory as a clean no-op,
-/// so an emptied, renamed, or never-checked-out corpus would let this test pass
-/// without replaying a single seed. Pinning the floor makes that a loud failure.
-/// Raise this when seeds are added; only lower it when deleting seeds on purpose.
 const MIN_SEEDS: usize = 2;
 
-/// Count the files `RegressionSuite::run` will actually replay, using its own
-/// filters: recurse into subdirectories, skip dotfiles, `*.md` and `*.txt`.
 fn replayable_seeds(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -48,27 +41,24 @@ fn replayable_seeds(dir: &Path) -> usize {
     found
 }
 
-/// Fail loudly when the corpus this suite exists to replay is not there.
 fn assert_corpus_present() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/regression");
     let found = replayable_seeds(&dir);
     assert!(
         found >= MIN_SEEDS,
-        "{} holds {found} replayable seeds, expected at least {MIN_SEEDS} — \
-         the committed regression corpus is missing or was renamed, which would \
-         otherwise let this test pass without replaying anything",
+        "{} holds {found} replayable seeds, expected at least {MIN_SEEDS}",
         dir.display()
     );
 }
 
 fn fuzz_limits() -> Limits {
     Limits::default()
-        .max_dimensions(1024, 1024)
-        .max_total_pixels(1_000_000)
-        .max_frame_count(100)
-        .max_file_size(1024 * 1024)
-        .max_memory(10 * 1024 * 1024)
-        .max_decompression_ratio(100.0)
+        .with_max_dimensions(1024, 1024)
+        .with_max_total_pixels(1_000_000)
+        .with_max_frame_count(100)
+        .with_max_file_size(1024 * 1024)
+        .with_max_memory(10 * 1024 * 1024)
+        .with_max_decompression_ratio(100.0)
 }
 
 #[test]
@@ -76,15 +66,16 @@ fn fuzz_regression() {
     assert_corpus_present();
     RegressionSuite::new("fuzz/regression")
         .target("decode", |input| {
-            let _ = decode_gif(input, fuzz_limits(), &Unstoppable);
+            let cfg = GifDecoderConfig::new().with_limits(fuzz_limits());
+            let _ = decode_gif_with(input, &cfg, None);
         })
         .target("decode_streaming", |input| {
             let reader = Cursor::new(input);
-            let Ok(mut decoder) = Decoder::new(reader, fuzz_limits(), &Unstoppable) else {
+            let Ok(mut decoder) = Decoder::new(reader, fuzz_limits(), None) else {
                 return;
             };
             let mut frame_count = 0;
-            while let Ok(Some(_frame)) = decoder.next_frame() {
+            while let Ok(Some(_frame)) = decoder.next_frame(None) {
                 frame_count += 1;
                 if frame_count >= 100 {
                     break;
@@ -105,34 +96,37 @@ fn fuzz_regression() {
         })
         .target("roundtrip", |input| {
             let limits = Limits::default()
-                .max_dimensions(256, 256)
-                .max_total_pixels(65536)
-                .max_frame_count(10)
-                .max_file_size(512 * 1024)
-                .max_memory(5 * 1024 * 1024)
-                .max_decompression_ratio(100.0);
-            let (metadata, frames, _stats) = match decode_gif(input, limits.clone(), &Unstoppable) {
-                Ok(result) if !result.1.is_empty() => result,
-                _ => return,
-            };
-            let frame_inputs: Vec<FrameInput> = frames
-                .iter()
-                .map(|f| FrameInput::new(f.width, f.height, f.delay.max(1), f.pixels.clone()))
-                .collect();
-            let config = EncoderConfig::new().repeat(Repeat::Once);
-            let Ok(output) = encode_gif(
-                frame_inputs,
-                metadata.width,
-                metadata.height,
-                config,
-                limits.clone(),
-                &Unstoppable,
-            ) else {
+                .with_max_dimensions(256, 256)
+                .with_max_total_pixels(65536)
+                .with_max_frame_count(10)
+                .with_max_file_size(512 * 1024)
+                .with_max_memory(5 * 1024 * 1024)
+                .with_max_decompression_ratio(100.0);
+            let dec_cfg = GifDecoderConfig::new().with_limits(limits.clone());
+            let Ok(decoded) = decode_gif_with(input, &dec_cfg, None) else {
                 return;
             };
-            if !output.is_empty() {
-                let redecode_limits = limits.max_decompression_ratio(10000.0);
-                let _ = decode_gif(&output, redecode_limits, &Unstoppable);
+            if decoded.frames().is_empty() {
+                return;
+            }
+            let frame_inputs: Vec<FrameInput<'_>> = decoded
+                .frames()
+                .iter()
+                .map(|f| {
+                    FrameInput::from_rgba(f.width(), f.height(), f.delay().max(1), f.as_rgba())
+                        .unwrap()
+                })
+                .collect();
+            let config = EncoderConfig::new()
+                .with_repeat(Repeat::Once)
+                .with_limits(limits.clone());
+            let Ok(output) = EncodeRequest::new(&config).encode_frames(&frame_inputs) else {
+                return;
+            };
+            if !output.data().is_empty() {
+                let redecode_cfg = GifDecoderConfig::new()
+                    .with_limits(limits.with_max_decompression_ratio(10000.0));
+                let _ = decode_gif_with(output.data(), &redecode_cfg, None);
             }
         })
         .run();

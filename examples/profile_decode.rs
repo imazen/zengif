@@ -16,9 +16,7 @@
 //! ```
 
 use std::hint::black_box;
-use zengif::{
-    Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Palette, Repeat, Rgba, Unstoppable,
-};
+use zengif::{Decoder, Encoder, EncoderConfig, FrameInput, Limits, Palette, Repeat, Rgba};
 
 /// Generate a single-frame 4096x4096 GIF with a 256-color gradient palette.
 /// Same fixture as decode_bench.rs.
@@ -26,22 +24,20 @@ fn generate_4096x4096_gif() -> Vec<u8> {
     let width: u16 = 4096;
     let height: u16 = 4096;
 
-    let palette = Palette::from_rgba(
+    let palette = Palette::new(
         (0..256)
             .map(|i| {
                 let i = i as u8;
-                Rgba::rgb(i, 255 - i, (i.wrapping_mul(7)) ^ 0xAA)
+                [i, 255 - i, (i.wrapping_mul(7)) ^ 0xAA]
             })
             .collect(),
-    );
+    )
+    .unwrap();
 
-    let config = EncoderConfig::new().repeat(Repeat::Once);
-    let limits = Limits::none();
-    let mut encoder = EncodeRequest::new(&config, width, height)
-        .limits(&limits)
-        .stop(&Unstoppable)
-        .build()
-        .unwrap();
+    let config = EncoderConfig::new()
+        .with_repeat(Repeat::Once)
+        .with_limits(Limits::none());
+    let mut encoder = Encoder::new(width, height, config).unwrap();
 
     let w = width as usize;
     let h = height as usize;
@@ -50,13 +46,16 @@ fn generate_4096x4096_gif() -> Vec<u8> {
             let x = i % w;
             let y = i / w;
             let idx = ((x ^ y) & 0xFF) as u8;
-            palette.colors()[idx as usize]
+            let [r, g, b] = palette.entries()[idx as usize];
+            Rgba::rgb(r, g, b)
         })
         .collect();
 
-    let frame = FrameInput::with_palette(width, height, 0, pixels, palette);
-    encoder.add_frame(frame).unwrap();
-    encoder.finish().unwrap()
+    let frame = FrameInput::from_rgba(width, height, 0, &pixels)
+        .unwrap()
+        .with_remap_palette(palette.as_ref());
+    encoder.add_frame(frame, None).unwrap();
+    encoder.finish(None).unwrap().into_vec()
 }
 
 fn main() {
@@ -78,11 +77,11 @@ fn main() {
         eprintln!("Read {} bytes from {}, decoding...", gif_data.len(), path);
 
         let cursor = std::io::Cursor::new(&gif_data);
-        let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).unwrap();
+        let mut decoder = Decoder::new(cursor, Limits::none(), None).unwrap();
         let mut total_pixels = 0usize;
-        while let Some(frame) = decoder.next_frame().unwrap() {
-            total_pixels += frame.pixels.len();
-            black_box(&frame.pixels);
+        while let Some(frame) = decoder.next_frame(None).unwrap() {
+            total_pixels += frame.as_rgba().len();
+            black_box(frame.as_rgba());
         }
         eprintln!("Decoded {total_pixels} pixels");
         return;

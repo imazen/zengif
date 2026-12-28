@@ -14,6 +14,7 @@ pub use crate::gif::reader::DecodingError;
 pub use crate::gif::reader::MemoryLimit;
 pub(crate) use crate::gif::reader::{Decoded, InterlaceIterator, OutputBuffer, Parser};
 
+pub(crate) use crate::gif::encoder::ScreenDescriptorOptions;
 pub use crate::gif::encoder::{Encoder, EncodingError, ExtensionData};
 
 // NETSCAPE takes precedence when a file contains both loop extensions.

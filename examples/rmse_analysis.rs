@@ -2,7 +2,7 @@
 
 use std::fs;
 use zengif::{
-    EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Rgba, Unstoppable, decode_gif,
+    DecodeRequest, Encoder, EncoderConfig, FrameInput, GifDecoderConfig, Limits, Repeat, Rgba,
 };
 
 fn compute_frame_rmse(orig: &[Rgba], enc: &[Rgba]) -> f64 {
@@ -47,7 +47,14 @@ fn main() {
         let name = path.file_stem().unwrap().to_string_lossy();
         let data = fs::read(&path).unwrap();
 
-        let (meta, orig_frames, _) = decode_gif(&data, Limits::none(), &Unstoppable).unwrap();
+        let dec_cfg = GifDecoderConfig::new();
+        let no_lim = Limits::none();
+        let decoded = DecodeRequest::new(&dec_cfg)
+            .with_limits(&no_lim)
+            .decode(&data)
+            .unwrap();
+        let meta = decoded.metadata().clone();
+        let orig_frames = decoded.into_frames();
         if orig_frames.is_empty() {
             continue;
         }
@@ -55,32 +62,32 @@ fn main() {
         // Encode with shared palette (no fallback) and decode
         let inputs: Vec<_> = orig_frames
             .iter()
-            .map(|f| FrameInput::new(meta.width, meta.height, 10, f.pixels.clone()))
+            .map(|f| FrameInput::from_rgba(meta.width(), meta.height(), 10, f.as_rgba()).unwrap())
             .collect();
 
         let output = {
             let config = EncoderConfig::new()
-                .repeat(Repeat::Infinite)
-                .shared_palette(true)
-                .palette_error_threshold(None);
-            let limits = Limits::none();
-            let mut enc = EncodeRequest::new(&config, 4, 4)
-                .limits(&limits)
-                .stop(&Unstoppable)
-                .build()
-                .unwrap();
+                .with_repeat(Repeat::Infinite)
+                .with_shared_palette(true)
+                .with_palette_error_threshold(None)
+                .with_limits(Limits::none());
+            let mut enc = Encoder::new(meta.width(), meta.height(), config).unwrap();
             for inp in &inputs {
-                enc.add_frame(inp.clone()).unwrap();
+                enc.add_frame(inp.clone(), None).unwrap();
             }
-            enc.finish().unwrap()
+            enc.finish(None).unwrap().into_vec()
         };
 
-        let (_, enc_frames, _) = decode_gif(&output, Limits::none(), &Unstoppable).unwrap();
+        let enc_frames = DecodeRequest::new(&dec_cfg)
+            .with_limits(&no_lim)
+            .decode(&output)
+            .unwrap()
+            .into_frames();
 
         // Compute per-frame RMSE
         let mut rmses: Vec<f64> = Vec::new();
         for (orig, enc) in orig_frames.iter().zip(enc_frames.iter()) {
-            rmses.push(compute_frame_rmse(&orig.pixels, &enc.pixels));
+            rmses.push(compute_frame_rmse(orig.as_rgba(), enc.as_rgba()));
         }
 
         // Stats

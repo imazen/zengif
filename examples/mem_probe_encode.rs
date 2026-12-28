@@ -40,9 +40,8 @@
 //! `mode` is always `gif`. `marginal_kb = VmHWM − pre_rss` isolates the encode's
 //! own working set (what the model predicts).
 
-use enough::Unstoppable;
 use std::hint::black_box;
-use zengif::{EncoderConfig, FrameInput, Limits, Repeat, Rgba, encode_gif};
+use zengif::{EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Rgba};
 
 /// A `/proc/self/status` field in KiB (e.g. `VmRSS:`, `VmHWM:`).
 fn status_kb(field: &str) -> u64 {
@@ -91,8 +90,9 @@ fn main() {
     // If the probe is built with a different single quantizer feature, change
     // this `QuantizerType` to match (Quantizr / ColorQuant / None).
     if a.get(6).map(String::as_str) == Some("est") {
-        use zengif::heuristics::{QuantizerType, estimate_encode};
-        let est = estimate_encode(w, h, 1, QuantizerType::Imagequant);
+        use zengif::QuantizerBackend;
+        use zengif::heuristics::estimate_encode;
+        let est = estimate_encode(w, h, 1, Some(QuantizerBackend::Zenquant)).unwrap();
         let pixels = (w as u64) * (h as u64);
         println!(
             "{w}\t{h}\t{pixels}\t{effort}\t{quality}\tEST\tpeak_kb={}\tmax_kb={}\tpeak_bpp={:.2}\tmax_bpp={:.2}",
@@ -122,30 +122,20 @@ fn main() {
         .collect();
 
     // Single still frame, delay 0, no loop.
-    let frame = FrameInput::new(w16, h16, 0, pixels);
+    let frame = FrameInput::from_rgba(w16, h16, 0, &pixels).unwrap();
 
-    // Effort = quantizer quality (1..=100). dithering left at the EncoderConfig
-    // default (0.5). shared_palette is irrelevant for a single frame (it would
-    // buffer 1 frame). Repeat::Once = still image.
-    //
-    // VERIFY: `.quality(..)` only exists when a quantizer feature is compiled
-    // in; default features include `zenquant` so it's present. If you build
-    // with NO quantizer feature, drop the `.quality()` call (encode would also
-    // fail — GIF needs a quantizer).
     let config = EncoderConfig::new()
-        .repeat(Repeat::Once)
-        .quality(quality.clamp(1, 100) as u8);
+        .with_repeat(Repeat::Once)
+        .with_quality(quality.clamp(1, 100) as u8);
 
-    // Baseline RSS: process + libs + the `data`/`pixels` we hold. Marginal =
-    // VmHWM − pre isolates the encode's own working set (what the model
-    // predicts). NOTE: the widened `pixels` Vec was moved into `frame`, so the
-    // RGBA frame buffer is counted in the encode working set (it lives until
-    // `encode_gif` consumes it), which is the honest accounting for a one-shot
-    // encode-from-RGBA API.
     let pre = status_kb("VmRSS:");
 
-    let out =
-        encode_gif(vec![frame], w16, h16, config, Limits::none(), &Unstoppable).expect("encode");
+    let no_lim = Limits::none();
+    let out = EncodeRequest::new(&config)
+        .with_limits(&no_lim)
+        .encode_frames(&[frame])
+        .expect("encode")
+        .into_vec();
 
     // High-water mark immediately after encode — VmHWM is monotonic, so it
     // reflects the peak *during* the encode.

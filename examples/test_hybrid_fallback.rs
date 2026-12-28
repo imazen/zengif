@@ -4,19 +4,17 @@ use fast_ssim2::PixelSlice;
 use imgref::ImgVec;
 use std::fs;
 use std::path::Path;
-use zengif::{
-    Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Rgba, Unstoppable,
-};
+use zengif::{Decoder, Encoder, EncoderConfig, FrameInput, Limits, Repeat, Rgba};
 
 fn decode_to_frames(data: &[u8]) -> Option<(u16, u16, Vec<Vec<Rgba>>)> {
     let cursor = std::io::Cursor::new(data);
-    let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).ok()?;
+    let mut decoder = Decoder::new(cursor, Limits::none(), None).ok()?;
     let meta = decoder.metadata().clone();
     let mut frames = Vec::new();
-    while let Some(frame) = decoder.next_frame().ok()? {
-        frames.push(frame.pixels.clone());
+    while let Some(frame) = decoder.next_frame(None).ok()? {
+        frames.push(frame.as_rgba().to_vec());
     }
-    Some((meta.width, meta.height, frames))
+    Some((meta.width(), meta.height(), frames))
 }
 
 fn compute_ssim2(orig: &[Rgba], enc: &[Rgba], w: usize, h: usize) -> f64 {
@@ -67,60 +65,48 @@ fn main() {
 
         let inputs: Vec<_> = orig_frames
             .iter()
-            .map(|p| FrameInput::new(w, h, 10, p.clone()))
+            .map(|p| FrameInput::from_rgba(w, h, 10, p).unwrap())
             .collect();
 
         // Shared only (no fallback)
         let out_shared = {
             let config = EncoderConfig::new()
-                .repeat(Repeat::Infinite)
-                .shared_palette(true)
-                .palette_error_threshold(None); // Disable fallback
-            let limits = Limits::none();
-            let mut enc = EncodeRequest::new(&config, 4, 4)
-                .limits(&limits)
-                .stop(&Unstoppable)
-                .build()
-                .unwrap();
+                .with_repeat(Repeat::Infinite)
+                .with_shared_palette(true)
+                .with_palette_error_threshold(None) // Disable fallback
+                .with_limits(Limits::none());
+            let mut enc = Encoder::new(w, h, config).unwrap();
             for frame in &inputs {
-                enc.add_frame(frame.clone()).unwrap();
+                enc.add_frame(frame.clone(), None).unwrap();
             }
-            enc.finish().unwrap()
+            enc.finish(None).unwrap().into_vec()
         };
 
         // Hybrid mode (with fallback at threshold=15)
         let out_hybrid = {
             let config = EncoderConfig::new()
-                .repeat(Repeat::Infinite)
-                .shared_palette(true)
-                .palette_error_threshold(Some(15.0));
-            let limits = Limits::none();
-            let mut enc = EncodeRequest::new(&config, 4, 4)
-                .limits(&limits)
-                .stop(&Unstoppable)
-                .build()
-                .unwrap();
+                .with_repeat(Repeat::Infinite)
+                .with_shared_palette(true)
+                .with_palette_error_threshold(Some(15.0))
+                .with_limits(Limits::none());
+            let mut enc = Encoder::new(w, h, config).unwrap();
             for frame in &inputs {
-                enc.add_frame(frame.clone()).unwrap();
+                enc.add_frame(frame.clone(), None).unwrap();
             }
-            enc.finish().unwrap()
+            enc.finish(None).unwrap().into_vec()
         };
 
         // Per-frame only
         let out_perframe = {
             let config = EncoderConfig::new()
-                .repeat(Repeat::Infinite)
-                .shared_palette(false);
-            let limits = Limits::none();
-            let mut enc = EncodeRequest::new(&config, 4, 4)
-                .limits(&limits)
-                .stop(&Unstoppable)
-                .build()
-                .unwrap();
+                .with_repeat(Repeat::Infinite)
+                .with_shared_palette(false)
+                .with_limits(Limits::none());
+            let mut enc = Encoder::new(w, h, config).unwrap();
             for frame in &inputs {
-                enc.add_frame(frame.clone()).unwrap();
+                enc.add_frame(frame.clone(), None).unwrap();
             }
-            enc.finish().unwrap()
+            enc.finish(None).unwrap().into_vec()
         };
 
         // Compute quality for shared and hybrid

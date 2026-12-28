@@ -9,8 +9,7 @@
 
 #![cfg(feature = "std")]
 
-use enough::Unstoppable;
-use zengif::{GifError, Limits, decode_gif};
+use zengif::{GifDecoderConfig, GifError, Limits, decode_gif_with};
 
 /// A 4×4 GIF whose LZW stream emits `code` right after the clear code.
 ///
@@ -63,10 +62,10 @@ fn gif_with_lzw_code(code: u32) -> Vec<u8> {
 /// the opaque `GifCrate` catch-all.
 #[test]
 fn corrupt_lzw_reports_malformed_lzw() {
-    // 6 and 7 are both beyond the dictionary immediately after a clear code.
+    let cfg = GifDecoderConfig::new().with_limits(Limits::none());
     for code in [6u32, 7] {
         let data = gif_with_lzw_code(code);
-        let err = decode_gif(&data, Limits::none(), &Unstoppable)
+        let err = decode_gif_with(&data, &cfg, None)
             .map(|_| ())
             .expect_err("a GIF with an invalid LZW code must not decode");
         assert!(
@@ -75,10 +74,6 @@ fn corrupt_lzw_reports_malformed_lzw() {
         );
     }
 }
-
-/// The category the zencodec layer reports must be unchanged by the reroute —
-/// `MalformedLzw` and `GifCrate` both mean "corrupt bitstream", so consumers
-/// that switch on the category see exactly what they saw before.
 
 #[test]
 fn malformed_lzw_keeps_the_malformed_image_category() {
@@ -89,7 +84,7 @@ fn malformed_lzw_keeps_the_malformed_image_category() {
         ErrorCategory::Image(ImageError::Malformed)
     );
     assert_eq!(
-        GifError::GifCrate {
+        GifError::Decode {
             message: "x".to_string()
         }
         .category(),
@@ -97,8 +92,6 @@ fn malformed_lzw_keeps_the_malformed_image_category() {
     );
 }
 
-/// A well-formed GIF must still decode — the reroute must not turn valid LZW
-/// into an error.
 #[test]
 fn valid_gif_still_decodes() {
     let data = std::fs::read(concat!(
@@ -106,5 +99,6 @@ fn valid_gif_still_decodes() {
         "/tests/corpus/codec-corpus/sample_1.gif"
     ))
     .expect("corpus file");
-    decode_gif(&data, Limits::none(), &Unstoppable).expect("a valid GIF must decode");
+    let cfg = GifDecoderConfig::new().with_limits(Limits::none());
+    decode_gif_with(&data, &cfg, None).expect("a valid GIF must decode");
 }

@@ -2,7 +2,7 @@
     feature = "std",
     any(
         feature = "zenquant",
-        feature = "quantette",
+        feature = "__quantette",
         feature = "quantizr",
         feature = "imagequant",
         feature = "color_quant"
@@ -192,26 +192,40 @@ fn timed_delays_round_cumulative_endpoints_without_drift() {
 
 #[test]
 fn native_duration_and_buffer_rejections_leave_previous_frames_usable() {
-    let config = zengif::EncoderConfig::new().shared_palette(false);
-    let limits = zengif::Limits::none().max_animation_ms(100);
-    let mut encoder = zengif::EncodeRequest::new(&config, 4, 4)
-        .limits(&limits)
-        .build()
+    let config = zengif::EncoderConfig::new()
+        .with_shared_palette(false)
+        .with_limits(zengif::Limits::none().with_max_animation_ms(100));
+    let mut encoder = zengif::Encoder::new(4, 4, config).unwrap();
+    let ok_px = vec![zengif::Rgba::rgb(128, 128, 128); 16];
+    encoder
+        .add_frame(
+            zengif::FrameInput::from_rgba(4, 4, 5, &ok_px).unwrap(),
+            None,
+        )
         .unwrap();
-    let frame = |delay, count| {
-        zengif::FrameInput::new(4, 4, delay, vec![zengif::Rgba::rgb(128, 128, 128); count])
-    };
-    encoder.add_frame(frame(5, 16)).unwrap();
-    assert!(encoder.add_frame(frame(10, 16)).is_err());
+    assert!(
+        encoder
+            .add_frame(
+                zengif::FrameInput::from_rgba(4, 4, 10, &ok_px).unwrap(),
+                None
+            )
+            .is_err()
+    );
     for size in [0, 1, 15, 17] {
-        let error = encoder.add_frame(frame(1, size)).unwrap_err();
+        let bad_px = vec![zengif::Rgba::rgb(128, 128, 128); size];
+        let error = zengif::FrameInput::from_rgba(4, 4, 1, &bad_px).unwrap_err();
         assert!(matches!(
             error.error(),
             zengif::GifError::FrameBufferLength { .. }
         ));
     }
-    encoder.add_frame(frame(5, 16)).unwrap();
-    let output = encoder.finish().unwrap();
+    encoder
+        .add_frame(
+            zengif::FrameInput::from_rgba(4, 4, 5, &ok_px).unwrap(),
+            None,
+        )
+        .unwrap();
+    let output = encoder.finish(None).unwrap().into_vec();
     let mut decoder = GifDecoderConfig::new()
         .job()
         .animation_frame_decoder(Cow::Owned(output), &[])

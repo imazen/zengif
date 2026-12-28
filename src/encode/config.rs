@@ -1,617 +1,412 @@
-//! Encoder configuration.
+//! Unified GIF encoder configuration (`GifEncoderConfig`, aliased as `EncoderConfig`).
 
-#[cfg(not(feature = "std"))]
+use alloc::string::String;
 use alloc::vec::Vec;
+use whereat::at;
+use zencodec::ResourceLimits;
+use zencodec::encode::{DecodeComplexity, Effort};
 
-use crate::types::{Repeat, Rgba};
+use crate::error::{GifError, Result};
+use crate::limits::Limits;
+use crate::quantize::QuantizerBackend;
+use crate::types::{Metadata, Palette, PaletteRef, Repeat};
 
-/// Encoder configuration.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct EncoderConfig {
-    /// Loop behavior.
-    pub repeat: Repeat,
-
-    /// Global palette (if any).
-    pub global_palette: Option<Vec<Rgba>>,
-
-    /// Whether to use transparency for unchanged pixels.
-    pub use_transparency: bool,
-
-    /// Quality setting for quantization (1-100, higher = better quality).
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    pub quality: u8,
-
-    /// Dithering level (0.0-1.0). Lower values = less noise = better compression.
-    /// Default is 0.5. Use 0.0 for re-encoding already-dithered content.
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    pub dithering: f32,
-
-    /// If true, buffer frames and compute a shared palette before encoding.
-    /// This improves compression and reduces flickering in animations.
-    ///
-    /// When using the streaming `Encoder::add_frame()` API with this enabled,
-    /// frames are buffered until `max_buffer_frames` or `max_buffer_bytes` is
-    /// reached, at which point the palette is computed and all buffered frames
-    /// are encoded. Subsequent frames reuse the shared palette with one canvas of lookahead
-    /// for disposal selection.
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    pub shared_palette: bool,
-
-    /// Maximum frames to buffer before building shared palette.
-    /// Default is 64. Only used when `shared_palette` is true.
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    pub max_buffer_frames: usize,
-
-    /// Maximum bytes to buffer before building shared palette.
-    /// Default is 64MB. Only used when `shared_palette` is true.
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    pub max_buffer_bytes: usize,
-
-    /// Quantizer backend to use. Doc-hidden for internal/testing use.
-    /// Default is Imagequant when available, falls back to the first available backend.
-    ///
-    /// **Deprecated**: Use `quantizer` field instead.
-    #[doc(hidden)]
-    #[deprecated(since = "0.2.0", note = "Use the `quantizer` field instead")]
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    pub quantizer_backend: crate::quantize::QuantizerBackend,
-
-    /// Quantizer selection and configuration.
-    ///
-    /// Use this to select which quantization backend to use and configure it.
-    /// If not set, defaults to the best available backend (quantizr > imagequant > color_quant).
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// use zengif::{EncoderConfig, Quantizer};
-    ///
-    /// let config = EncoderConfig::new()
-    ///     .quantizer(Quantizer::quantizr());
-    /// ```
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    pub quantizer: Option<crate::quantize::Quantizer>,
-
-    /// Quantizer backend **preference series** — "use the first of
-    /// these this build compiled in".
-    ///
-    /// This is the soft-intent counterpart to the two hard spellings:
-    ///
-    /// - [`Self::quantizer`] (a [`crate::quantize::Quantizer`]) is a
-    ///   REQUIRED choice: its variants are cfg-gated, so demanding a
-    ///   backend the build lacks **fails to compile**.
-    /// - `quantizer_preference` uses [`crate::quantize::QuantizerBackend`],
-    ///   whose variants are ALL representable regardless of features —
-    ///   so a preference order can be configured, serialized, and
-    ///   shipped without knowing the consumer's feature set.
-    ///
-    /// Resolution: the first available backend in the series wins. If
-    /// the series is `Some` and NONE of its entries are compiled in,
-    /// encoding **errors loudly** — an explicit preference is never
-    /// silently substituted with something outside it (that is the
-    /// silent-wrong-encode class). `None` (default) keeps the implicit
-    /// build-default behavior ([`crate::quantize::Quantizer::auto`]).
-    ///
-    /// Precedence: [`Self::quantizer`] (required) beats this; this
-    /// beats the deprecated `quantizer_backend` field and `auto()`.
-    pub quantizer_preference: Option<Vec<crate::quantize::QuantizerBackend>>,
-
-    /// Per-frame palette error threshold for hybrid palette mode.
-    ///
-    /// When `shared_palette` is true and this is `Some(threshold)`, frames
-    /// whose RMSE (RGB, 0-255 scale) exceeds the threshold get their own
-    /// local color table instead of inheriting the global one.
-    ///
-    /// This gives the best of both worlds: most frames use the global
-    /// palette (no flicker, saves 768 bytes each), but outlier frames
-    /// with very different colors get accurate per-frame palettes.
-    ///
-    /// RMSE guidelines (0-255 RGB scale):
-    /// - < 2: imperceptible difference
-    /// - 2-5: slight difference, visible on close inspection
-    /// - 5-10: noticeable difference in color accuracy
-    /// - > 10: obvious color distortion
-    ///
-    /// - `None`: always use the shared palette (no fallback)
-    /// - `Some(5.0)`: catches most problematic frames (default)
-    /// - `Some(2.0)`: strict — more frames get per-frame palettes
-    /// - `Some(15.0)`: permissive — only severe outliers get per-frame palettes
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    pub palette_error_threshold: Option<f32>,
-
-    /// Lossy frame differencing tolerance per color channel (0-255).
-    ///
-    /// When set, pixels whose RGBA channels are all within `tolerance` of
-    /// the previous frame are considered unchanged. This can significantly
-    /// reduce the dirty region size and improve compression.
-    ///
-    /// - `0`: exact matching only (default, lossless)
-    /// - `2-4`: imperceptible differences, good compression boost
-    /// - `8-16`: visible on close inspection, major compression gains
-    ///
-    /// **Note**: This is lossy - the output won't be pixel-perfect.
-    /// Use 0 for round-trip encoding or when exact reproduction is needed.
-    pub lossy_tolerance: u8,
-
-    #[cfg(feature = "zenquant")]
-    pub(crate) zenquant_sample_cap: Option<usize>,
-    #[cfg(feature = "zenquant")]
-    pub(crate) zenquant_max_colors: u16,
-}
-
-/// Compute default buffer frame count based on image dimensions.
-///
-/// Targets ~2 megapixels worth of frames for palette building.
-/// Smaller images get more frames (better palette coverage),
-/// larger images get fewer frames (faster palette refresh for scene changes).
-///
-/// | Dimensions  | Pixels | Buffer Frames |
-/// |-------------|--------|---------------|
-/// | 100×100     | 10K    | 32            |
-/// | 256×256     | 65K    | 30            |
-/// | 512×512     | 262K   | 8             |
-/// | 1920×1080   | 2M     | 4             |
-#[cfg(any(
-    feature = "zenquant",
-    feature = "quantette",
-    feature = "imagequant",
-    feature = "quantizr",
-    feature = "color_quant"
-))]
-pub(super) fn default_buffer_frames(width: u16, height: u16) -> usize {
-    const TARGET_PIXELS: u64 = 2_000_000; // ~2 megapixels worth of frames
+/// Compute default buffer frame count targeting ~2 megapixels of lookahead for shared palette building.
+pub(crate) fn default_buffer_frames(width: u16, height: u16) -> usize {
+    const TARGET_PIXELS: u64 = 2_000_000;
     const MIN_FRAMES: u64 = 4;
     const MAX_FRAMES: u64 = 32;
 
-    let pixels_per_frame = width as u64 * height as u64;
+    let pixels_per_frame = u64::from(width) * u64::from(height);
     if pixels_per_frame == 0 {
         return MAX_FRAMES as usize;
     }
-
-    let frames = TARGET_PIXELS / pixels_per_frame;
-    frames.clamp(MIN_FRAMES, MAX_FRAMES) as usize
+    (TARGET_PIXELS / pixels_per_frame).clamp(MIN_FRAMES, MAX_FRAMES) as usize
 }
 
-impl EncoderConfig {
-    /// Create a new encoder configuration.
-    #[allow(deprecated)] // quantizer_backend is deprecated
-    #[allow(clippy::new_without_default)]
+/// Unified GIF encoder configuration implementing [`zencodec::encode::EncoderConfig`] directly.
+///
+/// Also re-exported as `EncoderConfig`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct GifEncoderConfig {
+    pub(crate) repeat: Repeat,
+    pub(crate) global_palette: Option<Palette>,
+    pub(crate) background_color_index: u8,
+    pub(crate) pixel_aspect_ratio: u8,
+    pub(crate) comments: Vec<String>,
+    pub(crate) use_transparency: bool,
+    pub(crate) quality: u8,
+    pub(crate) dithering: f32,
+    pub(crate) shared_palette: bool,
+    pub(crate) max_buffer_frames: usize,
+    pub(crate) max_buffer_bytes: usize,
+    pub(crate) quantizer_backend: Option<QuantizerBackend>,
+    pub(crate) quantizer_preference: Option<Vec<QuantizerBackend>>,
+    pub(crate) palette_error_threshold: Option<f32>,
+    pub(crate) lossy_tolerance: u8,
+    pub(crate) limits: Limits,
+    #[allow(dead_code)]
+    pub(crate) zenquant_sample_cap: Option<usize>,
+    #[allow(dead_code)]
+    pub(crate) zenquant_max_colors: u16,
+    // zencodec trait fields
+    pub(crate) zencodec_limits: ResourceLimits,
+    pub(crate) generic_quality: Option<f32>,
+    pub(crate) generic_lossless: Option<bool>,
+    pub(crate) effort: Option<Effort>,
+    pub(crate) decode_complexity: Option<DecodeComplexity>,
+}
+
+/// Type alias for [`GifEncoderConfig`].
+pub type EncoderConfig = GifEncoderConfig;
+
+impl Default for GifEncoderConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GifEncoderConfig {
+    /// Create a new GIF encoder configuration with balanced defaults.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             repeat: Repeat::Infinite,
             global_palette: None,
+            background_color_index: 0,
+            pixel_aspect_ratio: 0,
+            comments: Vec::new(),
             use_transparency: true,
-            quantizer_preference: None,
-            #[cfg(any(
-                feature = "zenquant",
-                feature = "quantette",
-                feature = "imagequant",
-                feature = "quantizr",
-                feature = "color_quant"
-            ))]
             quality: 80,
-            #[cfg(any(
-                feature = "zenquant",
-                feature = "quantette",
-                feature = "imagequant",
-                feature = "quantizr",
-                feature = "color_quant"
-            ))]
-            dithering: 0.5, // Lower default for better compression
-            // Default to shared palette for new encodes:
-            // - Multi-frame: eliminates palette flicker, better LZW compression
-            // - Single-frame: negligible overhead (histogram from 1 image)
-            // Round-trip encoding (from_metadata) overrides this to false.
-            #[cfg(any(
-                feature = "zenquant",
-                feature = "quantette",
-                feature = "imagequant",
-                feature = "quantizr",
-                feature = "color_quant"
-            ))]
+            dithering: 0.5,
             shared_palette: true,
-            #[cfg(any(
-                feature = "zenquant",
-                feature = "quantette",
-                feature = "imagequant",
-                feature = "quantizr",
-                feature = "color_quant"
-            ))]
-            max_buffer_frames: 32, // Will be updated when encoder is created
-            #[cfg(any(
-                feature = "zenquant",
-                feature = "quantette",
-                feature = "imagequant",
-                feature = "quantizr",
-                feature = "color_quant"
-            ))]
-            max_buffer_bytes: 64 * 1024 * 1024, // 64 MB
-            #[cfg(any(
-                feature = "zenquant",
-                feature = "quantette",
-                feature = "imagequant",
-                feature = "quantizr",
-                feature = "color_quant"
-            ))]
-            quantizer_backend: crate::quantize::QuantizerBackend::default(),
-            #[cfg(any(
-                feature = "zenquant",
-                feature = "quantette",
-                feature = "imagequant",
-                feature = "quantizr",
-                feature = "color_quant"
-            ))]
-            quantizer: None, // Use default auto-selection
-            #[cfg(any(
-                feature = "zenquant",
-                feature = "quantette",
-                feature = "imagequant",
-                feature = "quantizr",
-                feature = "color_quant"
-            ))]
-            palette_error_threshold: Some(5.0), // Hybrid: per-frame fallback when RMSE > 5
-            lossy_tolerance: 0, // Lossless by default
-            #[cfg(feature = "zenquant")]
+            max_buffer_frames: 0, // 0 = auto via default_buffer_frames(w, h)
+            max_buffer_bytes: 64 * 1024 * 1024,
+            quantizer_backend: None,
+            quantizer_preference: None,
+            palette_error_threshold: Some(5.0),
+            lossy_tolerance: 0,
+            limits: Limits::default(),
             zenquant_sample_cap: None,
-            #[cfg(feature = "zenquant")]
             zenquant_max_colors: 256,
+            zencodec_limits: ResourceLimits::default(),
+            generic_quality: None,
+            generic_lossless: None,
+            effort: None,
+            decode_complexity: None,
         }
     }
 
-    #[allow(deprecated)]
-    pub(crate) fn resolve_quantizer_backend(
-        &self,
-    ) -> crate::error::Result<Option<crate::quantize::QuantizerBackend>> {
-        use crate::error::GifError;
-        use crate::quantize::QuantizerBackend;
-        use whereat::at;
-
-        #[cfg(any(
-            feature = "zenquant",
-            feature = "quantette",
-            feature = "imagequant",
-            feature = "quantizr",
-            feature = "color_quant"
-        ))]
-        if let Some(quantizer) = &self.quantizer {
-            return Ok(Some(quantizer.backend()));
+    /// Create a configuration initialized from decoded [`Metadata`], preserving
+    /// repeat, global palette, background color index, pixel aspect ratio, and comments.
+    #[must_use]
+    pub fn from_metadata(metadata: &Metadata) -> Self {
+        let mut cfg = Self::new()
+            .for_round_trip()
+            .with_shared_palette(false)
+            .with_repeat(metadata.repeat())
+            .with_pixel_aspect_ratio(metadata.pixel_aspect_ratio_raw())
+            .with_comments(metadata.comments().to_vec());
+        if let Some(pal) = metadata.global_palette() {
+            cfg = cfg.with_global_palette(pal.to_owned());
+            if let Some(bg) = metadata.background_color_index() {
+                cfg = cfg.with_background_color_index(bg);
+            }
         }
-        if let Some(series) = &self.quantizer_preference {
-            return QuantizerBackend::first_available(series)
-                .map(Some)
-                .ok_or_else(|| {
-                    at!(GifError::QuantizationFailed {
-                        message: concat!(
-                            "none of the quantizer backends in `quantizer_preference` ",
-                            "are compiled into this build (cargo features gate them)",
-                        ),
-                    })
-                });
-        }
-        #[cfg(any(
-            feature = "zenquant",
-            feature = "quantette",
-            feature = "imagequant",
-            feature = "quantizr",
-            feature = "color_quant"
-        ))]
-        return Ok(Some(if self.quantizer_backend.is_available() {
-            self.quantizer_backend
-        } else {
-            QuantizerBackend::default()
-        }));
-        #[cfg(not(any(
-            feature = "zenquant",
-            feature = "quantette",
-            feature = "imagequant",
-            feature = "quantizr",
-            feature = "color_quant"
-        )))]
-        Ok(None)
+        cfg
     }
 
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    pub(crate) fn allows_exact_gray(&self) -> bool {
-        #[cfg(feature = "zenquant")]
-        if self.zenquant_max_colors < 256
-            && matches!(
-                self.resolve_quantizer_backend(),
-                Ok(Some(crate::quantize::QuantizerBackend::Zenquant))
-            )
-        {
-            return false;
-        }
-        self.quality == 100
-    }
-
-    /// Set lossy frame differencing tolerance.
-    ///
-    /// Pixels within `tolerance` of the previous frame are considered unchanged.
-    /// This reduces dirty region size and improves compression at the cost of
-    /// some visual fidelity.
-    ///
-    /// - `0`: exact matching only (default, lossless)
-    /// - `2-4`: imperceptible, good compression boost
-    /// - `8-16`: visible on close inspection, major compression gains
+    /// Configure settings suited for round-trip re-encoding (no dithering, shared palette, lossless diffing).
     #[must_use]
-    pub fn lossy_tolerance(mut self, tolerance: u8) -> Self {
-        self.lossy_tolerance = tolerance;
+    pub fn for_round_trip(mut self) -> Self {
+        self.quality = 100;
+        self.dithering = 0.0;
+        self.shared_palette = true;
+        self.palette_error_threshold = None;
+        self.lossy_tolerance = 0;
         self
     }
 
-    /// Set the quantizer backend to use.
-    ///
-    /// **Deprecated**: Use [`quantizer`](Self::quantizer) instead.
-    #[doc(hidden)]
-    #[deprecated(since = "0.2.0", note = "Use the `quantizer` method instead")]
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
+    /// Start a one-shot [`super::EncodeRequest`] bound to this configuration.
     #[must_use]
-    #[allow(deprecated)]
-    pub fn quantizer_backend(mut self, backend: crate::quantize::QuantizerBackend) -> Self {
-        self.quantizer_backend = backend;
-        self
+    pub const fn encode_request(&self) -> super::EncodeRequest<'_> {
+        super::EncodeRequest::new(self)
     }
 
-    /// Set the quantizer to use.
-    ///
-    /// Use this to select which quantization backend to use and configure it.
-    /// See [`Quantizer`](crate::quantize::Quantizer) for available options.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// use zengif::{EncoderConfig, Quantizer};
-    ///
-    /// // Use quantizr with default settings
-    /// let config = EncoderConfig::new()
-    ///     .quantizer(Quantizer::quantizr());
-    ///
-    /// // Use quantizr with custom dithering
-    /// let config = EncoderConfig::new()
-    ///     .quantizer(Quantizer::quantizr_with_dithering(0.3));
-    ///
-    /// // Use imagequant (GPL) for smallest files
-    /// let config = EncoderConfig::new()
-    ///     .quantizer(Quantizer::imagequant());
-    /// ```
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    #[must_use]
-    pub fn quantizer(mut self, quantizer: crate::quantize::Quantizer) -> Self {
-        self.quantizer = Some(quantizer);
-        self
-    }
+    // === Builders ===
 
-    /// Set the quantizer backend preference series (soft intent:
-    /// "first of these that this build compiled in"). See the
-    /// [`Self::quantizer_preference`] field docs for the required-vs-
-    /// preference model and the loud-error contract when nothing in
-    /// the series is available.
+    /// Set animation repeat / loop behavior.
     #[must_use]
-    pub fn quantizer_preference(
-        mut self,
-        series: impl Into<Vec<crate::quantize::QuantizerBackend>>,
-    ) -> Self {
-        self.quantizer_preference = Some(series.into());
-        self
-    }
-
-    /// Set the loop behavior.
-    #[must_use]
-    pub fn repeat(mut self, repeat: Repeat) -> Self {
+    pub const fn with_repeat(mut self, repeat: Repeat) -> Self {
         self.repeat = repeat;
         self
     }
 
-    /// Set the global palette used for frames without their own palette.
-    ///
-    /// A frame whose transparency cannot be represented uses a local palette
-    /// when a quantizer is enabled. Indexed-only builds return an error.
+    /// Set an explicit Global Color Table.
     #[must_use]
-    pub fn global_palette(mut self, palette: Vec<Rgba>) -> Self {
+    pub fn with_global_palette(mut self, palette: Palette) -> Self {
         self.global_palette = Some(palette);
         self
     }
 
-    /// Enable or disable transparency optimization.
+    /// Set the Logical Screen Descriptor background color index (validated when encoding).
     #[must_use]
-    pub fn use_transparency(mut self, use_it: bool) -> Self {
-        self.use_transparency = use_it;
+    pub const fn with_background_color_index(mut self, index: u8) -> Self {
+        self.background_color_index = index;
         self
     }
 
-    /// Set quality for quantization (1-100).
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
+    /// Set the raw Logical Screen Descriptor pixel aspect ratio byte (`0` = square/unspecified).
     #[must_use]
-    pub fn quality(mut self, quality: u8) -> Self {
+    pub const fn with_pixel_aspect_ratio(mut self, raw: u8) -> Self {
+        self.pixel_aspect_ratio = raw;
+        self
+    }
+
+    /// Append a GIF89a Comment Extension payload.
+    #[must_use]
+    pub fn with_comment(mut self, comment: impl Into<String>) -> Self {
+        self.comments.push(comment.into());
+        self
+    }
+
+    /// Replace all GIF89a Comment Extension payloads.
+    #[must_use]
+    pub fn with_comments(mut self, comments: Vec<String>) -> Self {
+        self.comments = comments;
+        self
+    }
+
+    /// Enable or disable transparency optimization for unchanged pixels between frames.
+    #[must_use]
+    pub const fn with_transparency(mut self, enabled: bool) -> Self {
+        self.use_transparency = enabled;
+        self
+    }
+
+    /// Set quantizer quality (`1..=100`).
+    #[must_use]
+    pub fn with_quality(mut self, quality: u8) -> Self {
         self.quality = quality.clamp(1, 100);
         self
     }
 
-    /// Set dithering level (0.0-1.0).
-    ///
-    /// Lower values produce less noise and better LZW compression.
-    /// Use 0.0 when re-encoding already-dithered content (round-trip).
-    /// Default is 0.5.
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
+    /// Set dithering strength (`0.0..=1.0`).
     #[must_use]
-    pub fn dithering(mut self, level: f32) -> Self {
-        self.dithering = level.clamp(0.0, 1.0);
+    pub fn with_dithering(mut self, dithering: f32) -> Self {
+        self.dithering = dithering.clamp(0.0, 1.0);
         self
     }
 
-    /// Enable shared palette mode.
-    ///
-    /// When true, frames are buffered until buffer limits are reached,
-    /// then a single palette is computed and used for all frames.
-    /// This improves compression and reduces flickering.
-    ///
-    /// For streaming encoding, frames are buffered up to `max_buffer_frames`
-    /// or `max_buffer_bytes`, then the palette is built and buffered frames
-    /// are encoded. Subsequent frames reuse the shared palette with one canvas of lookahead
-    /// for disposal selection.
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
+    /// Enable or disable shared global palette building across buffered frames.
     #[must_use]
-    pub fn shared_palette(mut self, shared: bool) -> Self {
+    pub const fn with_shared_palette(mut self, shared: bool) -> Self {
         self.shared_palette = shared;
         self
     }
 
-    /// Set maximum frames to buffer for shared palette building.
-    ///
-    /// When `shared_palette` is enabled, frames are buffered until this
-    /// limit is reached, then the palette is computed and encoding begins.
-    /// Default is 64 frames.
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
+    /// Set the maximum number of frames buffered for shared palette construction (`0` = auto).
     #[must_use]
-    pub fn max_buffer_frames(mut self, max: usize) -> Self {
-        self.max_buffer_frames = max;
+    pub const fn with_max_buffer_frames(mut self, frames: usize) -> Self {
+        self.max_buffer_frames = frames;
         self
     }
 
-    /// Set maximum bytes to buffer for shared palette building.
-    ///
-    /// When `shared_palette` is enabled, frames are buffered until this
-    /// memory limit is reached, then the palette is computed and encoding begins.
-    /// Default is 64 MB.
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
+    /// Set the maximum byte budget buffered for shared palette construction.
     #[must_use]
-    pub fn max_buffer_bytes(mut self, max: usize) -> Self {
-        self.max_buffer_bytes = max;
+    pub const fn with_max_buffer_bytes(mut self, bytes: usize) -> Self {
+        self.max_buffer_bytes = bytes;
         self
     }
 
-    /// Set the per-frame palette error threshold for hybrid palette mode.
-    ///
-    /// When `shared_palette` is enabled and a threshold is set, frames
-    /// whose RGB RMSE exceeds this value get their own local color table.
-    /// Set to `None` to always use the shared palette.
-    ///
-    /// Default: `Some(15.0)` — barely visible errors use the shared palette,
-    /// frames with very different colors get per-frame palettes automatically.
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
+    /// Require a specific quantizer backend (errors loudly if not compiled in).
     #[must_use]
-    pub fn palette_error_threshold(mut self, threshold: Option<f32>) -> Self {
+    pub const fn with_quantizer(mut self, backend: QuantizerBackend) -> Self {
+        self.quantizer_backend = Some(backend);
+        self
+    }
+
+    /// Provide a fallback preference list of quantizer backends (first compiled-in wins; errors if none available).
+    #[must_use]
+    pub fn with_quantizer_preference(mut self, series: impl Into<Vec<QuantizerBackend>>) -> Self {
+        self.quantizer_preference = Some(series.into());
+        self
+    }
+
+    /// Set the per-frame RMSE error threshold (0–255 RGB scale) for hybrid local-palette fallback.
+    #[must_use]
+    pub const fn with_palette_error_threshold(mut self, threshold: Option<f32>) -> Self {
         self.palette_error_threshold = threshold;
         self
     }
 
-    /// Configure for optimal round-trip encoding.
-    ///
-    /// This sets parameters that minimize bloat when re-encoding a decoded GIF:
-    /// - Zero dithering (content is already dithered)
-    /// - Shared palette (consistent colors across frames)
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
+    /// Set lossy frame-differencing per-channel tolerance (`0` = lossless).
     #[must_use]
-    pub fn for_round_trip(self) -> Self {
-        self.dithering(0.0).shared_palette(true)
+    pub const fn with_lossy_tolerance(mut self, tolerance: u8) -> Self {
+        self.lossy_tolerance = tolerance;
+        self
+    }
+
+    /// Set resource limits enforced during encoding.
+    #[must_use]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    // === Getters ===
+
+    /// Configured repeat / loop behavior.
+    #[inline]
+    #[must_use]
+    pub const fn repeat(&self) -> Repeat {
+        self.repeat
+    }
+
+    /// Configured global palette, if any.
+    #[inline]
+    #[must_use]
+    pub fn global_palette(&self) -> Option<PaletteRef<'_>> {
+        self.global_palette.as_ref().map(Palette::as_ref)
+    }
+
+    /// Configured background color index.
+    #[inline]
+    #[must_use]
+    pub const fn background_color_index(&self) -> u8 {
+        self.background_color_index
+    }
+
+    /// Configured raw pixel aspect ratio byte.
+    #[inline]
+    #[must_use]
+    pub const fn pixel_aspect_ratio(&self) -> u8 {
+        self.pixel_aspect_ratio
+    }
+
+    /// Configured Comment Extension payloads.
+    #[inline]
+    #[must_use]
+    pub fn comments(&self) -> &[String] {
+        &self.comments
+    }
+
+    /// Whether transparency optimization is enabled.
+    #[inline]
+    #[must_use]
+    pub const fn use_transparency(&self) -> bool {
+        self.use_transparency
+    }
+
+    /// Configured quality (`1..=100`).
+    #[inline]
+    #[must_use]
+    pub const fn quality(&self) -> u8 {
+        self.quality
+    }
+
+    /// Configured dithering (`0.0..=1.0`).
+    #[inline]
+    #[must_use]
+    pub const fn dithering(&self) -> f32 {
+        self.dithering
+    }
+
+    /// Whether shared palette mode is enabled.
+    #[inline]
+    #[must_use]
+    pub const fn shared_palette(&self) -> bool {
+        self.shared_palette
+    }
+
+    /// Configured maximum buffered frames (`0` = auto).
+    #[inline]
+    #[must_use]
+    pub const fn max_buffer_frames(&self) -> usize {
+        self.max_buffer_frames
+    }
+
+    /// Configured maximum buffered bytes.
+    #[inline]
+    #[must_use]
+    pub const fn max_buffer_bytes(&self) -> usize {
+        self.max_buffer_bytes
+    }
+
+    /// Explicitly required quantizer backend, if any.
+    #[inline]
+    #[must_use]
+    pub const fn quantizer(&self) -> Option<QuantizerBackend> {
+        self.quantizer_backend
+    }
+
+    /// Configured quantizer preference series, if any.
+    #[inline]
+    #[must_use]
+    pub fn quantizer_preference(&self) -> Option<&[QuantizerBackend]> {
+        self.quantizer_preference.as_deref()
+    }
+
+    /// Configured hybrid palette RMSE threshold, if any.
+    #[inline]
+    #[must_use]
+    pub const fn palette_error_threshold(&self) -> Option<f32> {
+        self.palette_error_threshold
+    }
+
+    /// Configured lossy frame-differencing tolerance.
+    #[inline]
+    #[must_use]
+    pub const fn lossy_tolerance(&self) -> u8 {
+        self.lossy_tolerance
+    }
+
+    /// Configured limits.
+    #[inline]
+    #[must_use]
+    pub const fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    // === Internal helpers ===
+
+    pub(crate) fn resolved_buffer_frames(&self, width: u16, height: u16) -> usize {
+        if self.max_buffer_frames == 0 {
+            default_buffer_frames(width, height)
+        } else {
+            self.max_buffer_frames
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn allows_exact_gray(&self) -> bool {
+        self.quality >= 100 && self.zenquant_max_colors == 256
+    }
+
+    /// Resolve which compiled quantizer backend to instantiate, or `None` if no quantizer feature is compiled.
+    pub(crate) fn resolve_quantizer_backend(&self) -> Result<Option<QuantizerBackend>> {
+        if let Some(required) = self.quantizer_backend {
+            if required.is_available() {
+                return Ok(Some(required));
+            }
+            return Err(at!(GifError::QuantizationFailed {
+                message: "requested quantizer backend is not compiled into this build",
+            }));
+        }
+        if let Some(series) = &self.quantizer_preference {
+            if let Some(found) = QuantizerBackend::first_available(series) {
+                return Ok(Some(found));
+            }
+            return Err(at!(GifError::QuantizationFailed {
+                message: "no backend in quantizer_preference is compiled into this build",
+            }));
+        }
+        let default = QuantizerBackend::default();
+        if default.is_available() {
+            Ok(Some(default))
+        } else {
+            Ok(None)
+        }
     }
 }

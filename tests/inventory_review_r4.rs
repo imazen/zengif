@@ -4,11 +4,10 @@
 
 use std::borrow::Cow;
 
-use enough::Unstoppable;
 use zencodec::ImageSequence;
 use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecoderConfig};
 use zencodec::inventory::{Disposition as D, Inventory, MetadataKind, Part};
-use zengif::GifDecoderConfig;
+use zengif::{DecodeRequest, GifDecoderConfig, Limits};
 
 const LZW_1X1: &[u8] = &[0x02, 0x02, 0x44, 0x01, 0x00];
 const ANIM: D = D::Metadata(MetadataKind::Animation);
@@ -192,7 +191,12 @@ fn n3_screen_over_default_dimension_limit() {
     println!("probe: {pe:?}\ndecode: {de:?}");
     assert!(pe.is_some() && de.is_some());
     // Native API without limits decodes it: the file itself is fine.
-    assert!(zengif::decode_gif(&g, zengif::Limits::none(), &Unstoppable).is_ok());
+    assert!(
+        DecodeRequest::new(&GifDecoderConfig::new())
+            .with_limits(&Limits::none())
+            .decode(&g)
+            .is_ok()
+    );
     let i = inv(&g);
     println!("{i}");
     assert_eq!(part_at(&i, gct).disposition(), D::Dropped, "{i}");
@@ -366,14 +370,20 @@ fn n6_gce_transparent_index_byte_unread() {
         g
     };
     let (a, b) = (build(0), build(0xA5));
-    let fa = zengif::decode_gif(&a, zengif::Limits::none(), &Unstoppable)
+    let cfg = GifDecoderConfig::new();
+    let no_lim = Limits::none();
+    let fa = DecodeRequest::new(&cfg)
+        .with_limits(&no_lim)
+        .decode(&a)
         .unwrap()
-        .1;
-    let fb = zengif::decode_gif(&b, zengif::Limits::none(), &Unstoppable)
+        .into_frames();
+    let fb = DecodeRequest::new(&cfg)
+        .with_limits(&no_lim)
+        .decode(&b)
         .unwrap()
-        .1;
+        .into_frames();
     for (x, y) in fa.iter().zip(&fb) {
-        assert_eq!((x.delay, &x.pixels), (y.delay, &y.pixels));
+        assert_eq!((x.delay(), x.as_bytes()), (y.delay(), y.as_bytes()));
     }
     let pa = GifDecoderConfig::new().job().probe(&a).unwrap();
     let pb = GifDecoderConfig::new().job().probe(&b).unwrap();
@@ -528,8 +538,10 @@ fn n7_interlaced_multirow_differential_and_tail_invariance() {
                     let mut flat = g.clone();
                     flat[at - 1] &= !0x40;
                     let flat_ok = GifDecoderConfig::new().decode(&flat).is_ok();
-                    let native_ok =
-                        zengif::decode_gif(&g, zengif::Limits::none(), &Unstoppable).is_ok();
+                    let native_ok = DecodeRequest::new(&GifDecoderConfig::new())
+                        .with_limits(&Limits::none())
+                        .decode(&g)
+                        .is_ok();
                     notes.push(format!("    it {it}: same stream non-interlaced decodes: {flat_ok}; native Limits::none() interlaced decodes: {native_ok}; raw {} B", raw.len()));
                 }
             }

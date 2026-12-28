@@ -5,29 +5,26 @@
 
 use std::hint::black_box;
 use zenbench::{BenchGroup, Suite, Throughput};
-use zengif::{
-    Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Palette, Repeat, Rgba, Unstoppable,
-};
+use zengif::{Decoder, Encoder, EncoderConfig, FrameInput, Limits, Palette, Repeat, Rgba};
 
 /// Generate a single-frame GIF with XOR-coordinate palette indices.
 fn generate_xor_gif(width: u16, height: u16, supplied_palette: bool) -> Vec<u8> {
-    let palette = Palette::from_rgba(
+    let palette = Palette::new(
         (0..256)
             .map(|i| {
                 let i = i as u8;
                 // Smooth RGB gradient across the palette
-                Rgba::rgb(i, 255 - i, (i.wrapping_mul(7)) ^ 0xAA)
+                [i, 255 - i, (i.wrapping_mul(7)) ^ 0xAA]
             })
             .collect(),
-    );
+    )
+    .unwrap();
 
-    let config = EncoderConfig::new().quality(80).repeat(Repeat::Once);
-    let limits = Limits::none();
-    let mut encoder = EncodeRequest::new(&config, width, height)
-        .limits(&limits)
-        .stop(&Unstoppable)
-        .build()
-        .unwrap();
+    let config = EncoderConfig::new()
+        .with_quality(80)
+        .with_repeat(Repeat::Once)
+        .with_limits(Limits::none());
+    let mut encoder = Encoder::new(width, height, config).unwrap();
 
     let w = width as usize;
     let h = height as usize;
@@ -37,27 +34,29 @@ fn generate_xor_gif(width: u16, height: u16, supplied_palette: bool) -> Vec<u8> 
             let y = i / w;
             // Mix x and y coordinates for non-trivial LZW input
             let idx = ((x ^ y) & 0xFF) as u8;
-            palette.colors()[idx as usize]
+            let [r, g, b] = palette.entries()[idx as usize];
+            Rgba::rgb(r, g, b)
         })
         .collect();
 
+    let frame = FrameInput::from_rgba(width, height, 0, &pixels).unwrap();
     let frame = if supplied_palette {
-        FrameInput::with_palette(width, height, 0, pixels, palette)
+        frame.with_remap_palette(palette.as_ref())
     } else {
-        FrameInput::new(width, height, 0, pixels)
+        frame
     };
-    encoder.add_frame(frame).unwrap();
-    encoder.finish().unwrap()
+    encoder.add_frame(frame, None).unwrap();
+    encoder.finish(None).unwrap().into_vec()
 }
 
 /// Decode using zengif `next_frame`: clones canvas per frame.
 fn decode_zengif(data: &[u8]) -> usize {
     let cursor = std::io::Cursor::new(data);
-    let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).unwrap();
+    let mut decoder = Decoder::new(cursor, Limits::none(), None).unwrap();
     let mut total_pixels = 0usize;
-    while let Some(frame) = decoder.next_frame().unwrap() {
-        total_pixels += frame.pixels.len();
-        black_box(&frame.pixels);
+    while let Some(frame) = decoder.next_frame(None).unwrap() {
+        total_pixels += frame.as_rgba().len();
+        black_box(frame.as_rgba());
     }
     total_pixels
 }
@@ -66,12 +65,12 @@ fn decode_zengif(data: &[u8]) -> usize {
 /// This is the path used by the zencodec `render_next_frame` after optimization.
 fn decode_zengif_inplace(data: &[u8]) -> usize {
     let cursor = std::io::Cursor::new(data);
-    let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).unwrap();
+    let mut decoder = Decoder::new(cursor, Limits::none(), None).unwrap();
     let mut total_pixels = 0usize;
     while let Some(count) = decoder
-        .with_next_frame(|_index, _delay, pixels| {
-            let len = pixels.len();
-            black_box(pixels);
+        .with_next_frame(None, |frame| {
+            let len = frame.as_rgba().len();
+            black_box(frame.as_rgba());
             len
         })
         .unwrap()
@@ -218,9 +217,13 @@ fn encode_benchmarks(suite: &mut Suite) {
                 .unwrap();
                 assert_eq!(decode_zengif(&fixture), dim as usize * dim as usize);
                 let mut decoder =
-                    Decoder::new(std::io::Cursor::new(&fixture), Limits::none(), &Unstoppable)
-                        .unwrap();
-                let pixels = decoder.next_frame().unwrap().unwrap().pixels;
+                    Decoder::new(std::io::Cursor::new(&fixture), Limits::none(), None).unwrap();
+                let pixels = decoder
+                    .next_frame(None)
+                    .unwrap()
+                    .unwrap()
+                    .as_rgba()
+                    .to_vec();
                 if let Some(expected) = &reference {
                     assert_eq!(&pixels, expected, "encoded pixel tier parity at {dim}");
                 } else {

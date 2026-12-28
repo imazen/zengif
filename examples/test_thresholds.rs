@@ -4,19 +4,17 @@ use fast_ssim2::PixelSlice;
 use imgref::ImgVec;
 use std::fs;
 use std::path::Path;
-use zengif::{
-    Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Rgba, Unstoppable,
-};
+use zengif::{Decoder, Encoder, EncoderConfig, FrameInput, Limits, Repeat, Rgba};
 
 fn decode_to_frames(data: &[u8]) -> Option<(u16, u16, Vec<Vec<Rgba>>)> {
     let cursor = std::io::Cursor::new(data);
-    let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).ok()?;
+    let mut decoder = Decoder::new(cursor, Limits::none(), None).ok()?;
     let meta = decoder.metadata().clone();
     let mut frames = Vec::new();
-    while let Some(frame) = decoder.next_frame().ok()? {
-        frames.push(frame.pixels.clone());
+    while let Some(frame) = decoder.next_frame(None).ok()? {
+        frames.push(frame.as_rgba().to_vec());
     }
-    Some((meta.width, meta.height, frames))
+    Some((meta.width(), meta.height(), frames))
 }
 
 fn compute_ssim2(orig: &[Rgba], enc: &[Rgba], w: usize, h: usize) -> f64 {
@@ -42,7 +40,7 @@ fn test_gif(path: &Path, thresholds: &[f32]) {
 
     let inputs: Vec<_> = orig_frames
         .iter()
-        .map(|p| FrameInput::new(w, h, 10, p.clone()))
+        .map(|p| FrameInput::from_rgba(w, h, 10, p).unwrap())
         .collect();
 
     print!(
@@ -56,23 +54,19 @@ fn test_gif(path: &Path, thresholds: &[f32]) {
     for &threshold in thresholds {
         let output = {
             let mut config = EncoderConfig::new()
-                .repeat(Repeat::Infinite)
-                .shared_palette(true);
+                .with_repeat(Repeat::Infinite)
+                .with_shared_palette(true);
             if threshold > 0.0 {
-                config = config.palette_error_threshold(Some(threshold));
+                config = config.with_palette_error_threshold(Some(threshold));
             } else {
-                config = config.palette_error_threshold(None);
+                config = config.with_palette_error_threshold(None);
             }
-            let limits = Limits::none();
-            let mut enc = EncodeRequest::new(&config, 4, 4)
-                .limits(&limits)
-                .stop(&Unstoppable)
-                .build()
-                .unwrap();
+            let config = config.with_limits(Limits::none());
+            let mut enc = Encoder::new(w, h, config).unwrap();
             for frame in &inputs {
-                enc.add_frame(frame.clone()).unwrap();
+                enc.add_frame(frame.clone(), None).unwrap();
             }
-            enc.finish().unwrap()
+            enc.finish(None).unwrap().into_vec()
         };
 
         let (_, _, enc_frames) = decode_to_frames(&output).unwrap_or((0, 0, vec![]));

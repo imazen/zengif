@@ -12,7 +12,7 @@ use crate::disposal::Disposal;
 use crate::error::{GifError, Result};
 use crate::limits::Limits;
 use crate::stats::Stats;
-use crate::types::{ComposedFrame, Palette, RawFrame, Rgba};
+use crate::types::{ComposedFrame, FrameStep, Palette, PaletteRef, RawFrameRef, Rgba};
 
 pub(crate) fn frame_overhangs(
     (screen_width, screen_height): (u16, u16),
@@ -149,8 +149,10 @@ pub struct Screen {
     /// Pending disposal from last frame.
     disposal: Disposal,
 
-    /// Reference to stats for memory tracking.
-    /// We store sizes but track via Stats passed to methods.
+    /// Internal memory tracker for standalone `Screen` callers.
+    owned_stats: Stats,
+
+    /// Canvas allocation size in bytes.
     canvas_bytes: usize,
 }
 
@@ -172,6 +174,26 @@ impl Screen {
         height: u16,
         global_palette: Option<Palette>,
         background_index: Option<u8>,
+        limits: &Limits,
+    ) -> Result<Self> {
+        let owned_stats = Stats::new();
+        let mut screen = Self::new_with_stats(
+            width,
+            height,
+            global_palette,
+            background_index,
+            &owned_stats,
+            limits,
+        )?;
+        screen.owned_stats = owned_stats;
+        Ok(screen)
+    }
+
+    pub(crate) fn new_with_stats(
+        width: u16,
+        height: u16,
+        global_palette: Option<Palette>,
+        background_index: Option<u8>,
         stats: &Stats,
         limits: &Limits,
     ) -> Result<Self> {
@@ -181,16 +203,9 @@ impl Screen {
         let pixel_count = width as usize * height as usize;
         let canvas_bytes = Self::canvas_bytes_for(width, height);
 
-        // Canvas is always initialized as transparent, matching browser behavior.
-        // The GIF background color index is only used for "Restore to Background"
-        // disposal, where we also use transparent (matching Chrome/Firefox).
-        let _ = background_index; // Acknowledged but intentionally unused for init
+        let _ = background_index;
         let background = Rgba::TRANSPARENT;
 
-        // Initialize canvas with the background color. Sized from the
-        // (untrusted) screen/frame dimensions → default fallible; honours an
-        // explicit `Infallible` for trusted/benchmark paths. Memory tracking
-        // (limit enforcement) is handled inside the helper.
         let pixels = crate::alloc_util::alloc_filled(
             limits.alloc_pref,
             true,
@@ -215,6 +230,7 @@ impl Screen {
             global_palette,
             background,
             disposal: Disposal::default(),
+            owned_stats: Stats::new(),
             canvas_bytes,
         })
     }
@@ -271,8 +287,8 @@ impl Screen {
     }
 
     /// Get the global palette.
-    pub fn global_palette(&self) -> Option<&Palette> {
-        self.global_palette.as_ref()
+    pub fn global_palette(&self) -> Option<PaletteRef<'_>> {
+        self.global_palette.as_ref().map(Palette::as_ref)
     }
 
     /// Get the background color.
@@ -283,23 +299,25 @@ impl Screen {
     /// Process a raw frame without returning composed pixels.
     ///
     /// Use `pixels()` to access the composed canvas after calling this.
-    /// This avoids the memcpy overhead of `process_frame` for streaming
-    /// callers who don't need to keep frames in memory.
-    ///
-    /// Returns frame metadata (index, delay) on success.
+    /// Returns [`FrameStep`] (index and delay) on success.
     pub fn process_frame_in_place(
         &mut self,
-        frame: &RawFrame,
+        frame: RawFrameRef<'_>,
+        limits: &Limits,
+    ) -> Result<FrameStep> {
+        // Use a local reference split so we can borrow `self.owned_stats` cleanly.
+        let owned = core::mem::take(&mut self.owned_stats);
+        let res = self.process_frame_in_place_with_stats(frame, &owned, limits);
+        self.owned_stats = owned;
+        res
+    }
+
+    pub(crate) fn process_frame_in_place_with_stats(
+        &mut self,
+        frame: RawFrameRef<'_>,
         stats: &Stats,
         limits: &Limits,
-    ) -> Result<(usize, u16)> {
-        // 0. Refuse if the canvas was handed to a caller by
-        //    `process_frame_take`. the canvas is absent in that state, so the
-        //    blit below would slice an empty buffer and panic — and disposal
-        //    would read a canvas that no longer holds the previous frame even if
-        //    it did not. Every compositing entry point funnels through here, so
-        //    this one guard covers `next_frame`, `next_frame_take` and
-        //    `with_next_frame` alike.
+    ) -> Result<FrameStep> {
         if self.is_canvas_taken() {
             return Err(at!(GifError::InvalidDecoderState {
                 message: "the compositing canvas was moved out by \
@@ -309,18 +327,12 @@ impl Screen {
             }));
         }
 
-        // 2. Build a 256-entry palette lookup table for bounds-check-free indexing.
-        // `Palette::lookup_table()` fills unused slots with TRANSPARENT so every
-        // u8 index is valid — LLVM can prove `idx < 256` for a `[T; 256]` and
-        // elide bounds checks entirely.
         let lut: [Rgba; 256] = frame
-            .palette
-            .as_ref()
-            .or(self.global_palette.as_ref())
-            .map(|p| p.lookup_table())
+            .local_palette
+            .or_else(|| self.global_palette.as_ref().map(Palette::as_ref))
+            .map(PaletteRef::lookup_table)
             .unwrap_or([Rgba::TRANSPARENT; 256]);
 
-        // 3. Clip the frame to the canvas.
         let (left, top, width, height) =
             self.clip_frame_bounds(frame.left, frame.top, frame.width, frame.height);
 
@@ -335,7 +347,6 @@ impl Screen {
         self.disposal
             .apply(canvas, self.width, self.background, stats);
 
-        // 4. Set up disposal for this frame (before blitting)
         self.disposal = Disposal::new(
             frame.disposal,
             left,
@@ -348,45 +359,38 @@ impl Screen {
             limits,
         )?;
 
-        // 5. Blit the frame onto the canvas
-        if width > 0 && height > 0 && !frame.pixels.is_empty() {
-            // Pre-compute offsets
+        if width > 0 && height > 0 && !frame.indices.is_empty() {
             let frame_x_offset = (left - frame.left) as usize;
             let frame_y_offset = (top - frame.top) as usize;
             let canvas_stride = self.width as usize;
             let frame_stride = frame.width as usize;
             let row_width = width as usize;
 
-            // Choose fast path based on transparency
-            if let Some(transparent_idx) = frame.transparent {
-                // Slow path: need to check transparency for each pixel
+            if let Some(transparent_idx) = frame.transparent_index {
                 for y in 0..height as usize {
                     let canvas_row_start = (top as usize + y) * canvas_stride + left as usize;
                     let frame_row_start = (frame_y_offset + y) * frame_stride + frame_x_offset;
 
-                    // Get row slices (bounds-check once per row)
-                    let frame_row_end = (frame_row_start + row_width).min(frame.pixels.len());
-                    if frame_row_start >= frame.pixels.len() {
+                    let frame_row_end = (frame_row_start + row_width).min(frame.indices.len());
+                    if frame_row_start >= frame.indices.len() {
                         continue;
                     }
-                    let frame_row = &frame.pixels[frame_row_start..frame_row_end];
+                    let frame_row = &frame.indices[frame_row_start..frame_row_end];
                     let canvas_row =
                         &mut canvas[canvas_row_start..canvas_row_start + frame_row.len()];
 
                     expand_palette_row_transparent(canvas_row, frame_row, &lut, transparent_idx);
                 }
             } else {
-                // Fast path: no transparency check needed
                 for y in 0..height as usize {
                     let canvas_row_start = (top as usize + y) * canvas_stride + left as usize;
                     let frame_row_start = (frame_y_offset + y) * frame_stride + frame_x_offset;
 
-                    // Get row slices
-                    let frame_row_end = (frame_row_start + row_width).min(frame.pixels.len());
-                    if frame_row_start >= frame.pixels.len() {
+                    let frame_row_end = (frame_row_start + row_width).min(frame.indices.len());
+                    if frame_row_start >= frame.indices.len() {
                         continue;
                     }
-                    let frame_row = &frame.pixels[frame_row_start..frame_row_end];
+                    let frame_row = &frame.indices[frame_row_start..frame_row_end];
                     let canvas_row =
                         &mut canvas[canvas_row_start..canvas_row_start + frame_row.len()];
 
@@ -395,28 +399,26 @@ impl Screen {
             }
         }
 
-        Ok((frame.index, frame.delay))
+        Ok(FrameStep {
+            index: frame.index,
+            delay: frame.delay,
+        })
     }
 
-    /// Process a raw frame and return the composited result.
-    ///
-    /// This applies the pending disposal from the previous frame,
-    /// blits the new frame, and sets up disposal for the next frame.
-    ///
-    /// Note: This copies the entire canvas. For streaming use cases
-    /// where frames don't need to be kept, use `process_frame_in_place`
-    /// followed by `pixels()` to avoid the copy. For single-frame decode
-    /// where the Screen will be dropped, use `process_frame_take` to move
-    /// the canvas out without copying.
+    /// Process a raw frame and return a copied composited [`ComposedFrame`].
     pub fn process_frame(
         &mut self,
-        frame: &RawFrame,
-        stats: &Stats,
+        frame: RawFrameRef<'_>,
         limits: &Limits,
     ) -> Result<ComposedFrame> {
-        // Process frame in place (does all the compositing work)
-        let (index, delay) = self.process_frame_in_place(frame, stats, limits)?;
-        self.copy_composed(index, delay, frame.palette.as_ref(), stats, limits)
+        let owned = core::mem::take(&mut self.owned_stats);
+        let res = (|| {
+            let step = self.process_frame_in_place_with_stats(frame, &owned, limits)?;
+            let pal = frame.local_palette.map(PaletteRef::to_owned);
+            self.copy_composed(step.index(), step.delay(), pal.as_ref(), &owned, limits)
+        })();
+        self.owned_stats = owned;
+        res
     }
 
     pub(crate) fn copy_composed(
@@ -427,16 +429,13 @@ impl Screen {
         stats: &Stats,
         limits: &Limits,
     ) -> Result<ComposedFrame> {
-        // Create the composed frame (copy of current canvas). Sized from the
-        // canvas (bounded by the validated screen dims, scales per frame) →
-        // default fallible; an explicit `Infallible` reserves directly.
         let composed_bytes = core::mem::size_of_val(self.pixels());
         stats.try_alloc(composed_bytes, limits)?;
 
         let mut composed_pixels = Vec::new();
         if crate::alloc_util::resolve_fallible(limits.alloc_pref, true) {
             if composed_pixels.try_reserve(self.pixels().len()).is_err() {
-                stats.track_dealloc(composed_bytes); // Undo tracking
+                stats.track_dealloc(composed_bytes);
                 return Err(whereat::at!(crate::error::GifError::AllocationFailed {
                     requested: composed_bytes as u64
                 }));
@@ -446,58 +445,43 @@ impl Screen {
         }
         composed_pixels.extend_from_slice(self.pixels());
 
-        // Get effective palette (local if present, else global)
         let effective_palette = palette.or(self.global_palette.as_ref()).cloned();
+        let pixel_buf = zenpixels::PixelBuf::from_pod_bytes(
+            composed_pixels,
+            self.width.into(),
+            self.height.into(),
+            zenpixels::PixelFormat::RGBA8_SRGB,
+        )
+        .expect("validated dimensions match the packed RGBA allocation");
 
-        let composed = ComposedFrame {
+        let composed = ComposedFrame::from_pixel_buf(
             index,
-            width: self.width,
-            height: self.height,
+            self.width,
+            self.height,
             delay,
-            pixels: composed_pixels,
-            palette: effective_palette,
-        };
+            pixel_buf,
+            effective_palette,
+        );
 
-        // Release the charge now that the frame belongs to the caller.
-        //
-        // `try_alloc` above is what enforces the cap: peak already records the
-        // canvas plus this frame, so an individual frame too large for
-        // `max_memory` is still refused. What must NOT happen is the charge
-        // outliving the decoder's ownership — `ComposedFrame` is handed out by
-        // value and has no `Drop` hook to release it, so leaving it charged made
-        // tracked "current" memory climb by one canvas per frame and tripped
-        // `max_memory` partway through a long animation (~frame 533 of an
-        // 800×600 GIF) while real usage stayed at roughly 2× the canvas. It also
-        // made `next_frame` and `with_next_frame` — which charges nothing —
-        // enforce different effective caps on the same decoder.
-        //
-        // The decoder cannot know whether the caller retains the frame, so
-        // `Stats` accounts for decoder-held memory; a caller that keeps frames
-        // must budget for them itself.
         stats.track_dealloc(composed_bytes);
 
         Ok(composed)
     }
 
-    /// Process a raw frame and return the composited result by taking
-    /// the canvas pixels instead of cloning them.
-    ///
-    /// This is a zero-copy variant of `process_frame` that moves the
-    /// internal pixel buffer out. After calling this, the screen's canvas
-    /// is empty and the screen should not be used for further compositing.
-    ///
-    /// Use this for single-frame decode where the Screen will be dropped
-    /// immediately after. For multi-frame animation, use `process_frame`
-    /// which preserves the canvas for subsequent frames.
+    /// Process a raw frame and return the composited result by taking the canvas zero-copy.
     pub fn process_frame_take(
         &mut self,
-        frame: &RawFrame,
-        stats: &Stats,
+        frame: RawFrameRef<'_>,
         limits: &Limits,
     ) -> Result<ComposedFrame> {
-        // Process frame in place (does all the compositing work)
-        let (index, delay) = self.process_frame_in_place(frame, stats, limits)?;
-        Ok(self.take_composed(index, delay, frame.palette.as_ref(), stats))
+        let owned = core::mem::take(&mut self.owned_stats);
+        let res = (|| {
+            let step = self.process_frame_in_place_with_stats(frame, &owned, limits)?;
+            let pal = frame.local_palette.map(PaletteRef::to_owned);
+            Ok(self.take_composed(step.index(), step.delay(), pal.as_ref(), &owned))
+        })();
+        self.owned_stats = owned;
+        res
     }
 
     pub(crate) fn take_composed(
@@ -507,22 +491,16 @@ impl Screen {
         palette: Option<&Palette>,
         stats: &Stats,
     ) -> ComposedFrame {
-        let composed_pixels = self
-            .take_canvas(stats)
-            .into_vec_zero_copy::<Rgba>()
-            .unwrap_or_else(|_| unreachable!("canvas owns its original packed RGBA allocation"));
-
-        // Get effective palette (local if present, else global)
+        let pixel_buf = self.take_canvas(stats);
         let effective_palette = palette.or(self.global_palette.as_ref()).cloned();
-
-        ComposedFrame {
+        ComposedFrame::from_pixel_buf(
             index,
-            width: self.width,
-            height: self.height,
+            self.width,
+            self.height,
             delay,
-            pixels: composed_pixels,
-            palette: effective_palette,
-        }
+            pixel_buf,
+            effective_palette,
+        )
     }
 
     /// Clip frame bounds to canvas.
@@ -553,8 +531,7 @@ impl Screen {
     }
 
     /// Reset the screen to initial state.
-    pub fn reset(&mut self, _stats: &Stats) {
-        // Fill with background (slice::fill is faster than per-pixel loop)
+    pub fn reset(&mut self) {
         if let Some(canvas) = self.canvas.as_mut() {
             canvas
                 .as_view_mut()
@@ -562,26 +539,12 @@ impl Screen {
                 .expect("packed RGBA canvas")
                 .fill(self.background);
         }
-
-        // Clear pending disposal
         self.disposal = Disposal::default();
     }
 
     /// Get memory usage of the screen.
     pub fn memory_usage(&self) -> usize {
         self.canvas_bytes + self.disposal.memory_usage()
-    }
-
-    /// Track deallocation when screen is dropped.
-    ///
-    /// A screen whose canvas was moved out by [`Screen::process_frame_take`]
-    /// released the charge at that point, so this is a no-op for it — calling
-    /// both must not double-count the release.
-    pub fn dealloc(&self, stats: &Stats) {
-        if self.is_canvas_taken() {
-            return;
-        }
-        stats.track_dealloc(self.canvas_bytes);
     }
 }
 
@@ -606,25 +569,26 @@ impl ScreenBuilder {
     }
 
     /// Set the global palette.
-    pub fn global_palette(mut self, palette: Palette) -> Self {
+    #[must_use]
+    pub fn with_global_palette(mut self, palette: Palette) -> Self {
         self.global_palette = Some(palette);
         self
     }
 
     /// Set the background color index.
-    pub fn background_index(mut self, index: u8) -> Self {
+    #[must_use]
+    pub fn with_background_index(mut self, index: u8) -> Self {
         self.background_index = Some(index);
         self
     }
 
     /// Build the screen.
-    pub fn build(self, stats: &Stats, limits: &Limits) -> Result<Screen> {
+    pub fn build(self, limits: &Limits) -> Result<Screen> {
         Screen::new(
             self.width,
             self.height,
             self.global_palette,
             self.background_index,
-            stats,
             limits,
         )
     }
@@ -638,26 +602,27 @@ mod tests {
     use alloc::vec;
 
     fn make_palette() -> Palette {
-        Palette::from_rgba(vec![
-            Rgba::rgb(255, 0, 0),   // 0: red
-            Rgba::rgb(0, 255, 0),   // 1: green
-            Rgba::rgb(0, 0, 255),   // 2: blue
-            Rgba::rgb(255, 255, 0), // 3: yellow
+        Palette::new(vec![
+            [255, 0, 0],   // 0: red
+            [0, 255, 0],   // 1: green
+            [0, 0, 255],   // 2: blue
+            [255, 255, 0], // 3: yellow
         ])
+        .unwrap()
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn make_raw_frame(
+    fn make_raw_frame<'a>(
         index: usize,
         left: u16,
         top: u16,
         width: u16,
         height: u16,
-        pixels: Vec<u8>,
+        indices: &'a [u8],
         disposal: DisposalMethod,
-        transparent: Option<u8>,
-    ) -> RawFrame {
-        RawFrame {
+        transparent_index: Option<u8>,
+    ) -> RawFrameRef<'a> {
+        RawFrameRef {
             index,
             left,
             top,
@@ -665,219 +630,102 @@ mod tests {
             height,
             delay: 10,
             disposal,
-            transparent,
+            transparent_index,
             needs_user_input: false,
             interlaced: false,
-            palette: None,
-            pixels,
+            local_palette: None,
+            indices,
         }
     }
 
     #[test]
     fn screen_creation() {
-        let stats = Stats::new();
         let limits = Limits::none();
-
-        let screen = Screen::new(4, 4, Some(make_palette()), Some(0), &stats, &limits).unwrap();
-
+        let screen = Screen::new(4, 4, Some(make_palette()), Some(0), &limits).unwrap();
         assert_eq!(screen.width(), 4);
         assert_eq!(screen.height(), 4);
-
-        // Canvas always starts transparent (matching browser behavior)
         assert_eq!(screen.pixels()[0], Rgba::TRANSPARENT);
     }
 
     #[test]
     fn process_simple_frame() {
-        let stats = Stats::new();
         let limits = Limits::none();
-
-        let mut screen = Screen::new(4, 4, Some(make_palette()), None, &stats, &limits).unwrap();
-
-        // Frame that covers entire canvas
-        let frame = make_raw_frame(
-            0,
-            0,
-            0,
-            4,
-            4,
-            vec![0; 16], // All red
-            DisposalMethod::Keep,
-            None,
-        );
-
-        let composed = screen.process_frame(&frame, &stats, &limits).unwrap();
-
-        assert_eq!(composed.width, 4);
-        assert_eq!(composed.height, 4);
-        assert_eq!(composed.pixels.len(), 16);
-
-        // All pixels should be red
-        for pixel in &composed.pixels {
+        let mut screen = Screen::new(4, 4, Some(make_palette()), None, &limits).unwrap();
+        let buf = vec![0u8; 16];
+        let frame = make_raw_frame(0, 0, 0, 4, 4, &buf, DisposalMethod::Keep, None);
+        let composed = screen.process_frame(frame, &limits).unwrap();
+        assert_eq!(composed.width(), 4);
+        assert_eq!(composed.height(), 4);
+        assert_eq!(composed.as_rgba().len(), 16);
+        for pixel in composed.as_rgba() {
             assert_eq!(*pixel, Rgba::rgb(255, 0, 0));
         }
     }
 
     #[test]
     fn process_frame_with_transparency() {
-        let stats = Stats::new();
         let limits = Limits::none();
-
-        // Initialize with green background
-        let mut screen = Screen::new(4, 4, Some(make_palette()), Some(1), &stats, &limits).unwrap();
-
-        // Frame with some transparent pixels
-        let frame = make_raw_frame(
-            0,
-            1,
-            1,
-            2,
-            2,
-            vec![0, 1, 1, 2], // red, transparent, transparent, blue
-            DisposalMethod::Keep,
-            Some(1), // green is transparent
-        );
-
-        let composed = screen.process_frame(&frame, &stats, &limits).unwrap();
-
-        // Check specific pixels
-        // (1,1) = red
-        assert_eq!(composed.pixels[5], Rgba::rgb(255, 0, 0));
-        // (2,1) = should be transparent because index 1 is transparent
-        // and canvas starts transparent (matching browser behavior)
-        assert_eq!(composed.pixels[6], Rgba::TRANSPARENT);
-        // (1,2) = should be transparent
-        assert_eq!(composed.pixels[9], Rgba::TRANSPARENT);
-        // (2,2) = blue
-        assert_eq!(composed.pixels[10], Rgba::rgb(0, 0, 255));
+        let mut screen = Screen::new(4, 4, Some(make_palette()), Some(1), &limits).unwrap();
+        let buf = [0u8, 1, 1, 2];
+        let frame = make_raw_frame(0, 1, 1, 2, 2, &buf, DisposalMethod::Keep, Some(1));
+        let composed = screen.process_frame(frame, &limits).unwrap();
+        assert_eq!(composed.as_rgba()[5], Rgba::rgb(255, 0, 0));
+        assert_eq!(composed.as_rgba()[6], Rgba::TRANSPARENT);
+        assert_eq!(composed.as_rgba()[9], Rgba::TRANSPARENT);
+        assert_eq!(composed.as_rgba()[10], Rgba::rgb(0, 0, 255));
     }
 
     #[test]
     fn disposal_background_sequence() {
-        let stats = Stats::new();
         let limits = Limits::none();
-
-        let mut screen = Screen::new(4, 4, Some(make_palette()), Some(1), &stats, &limits).unwrap();
-
-        // First frame: red square with Background disposal
-        let frame1 = make_raw_frame(
-            0,
-            1,
-            1,
-            2,
-            2,
-            vec![0, 0, 0, 0], // All red
-            DisposalMethod::Background,
-            None,
-        );
-
-        let _ = screen.process_frame(&frame1, &stats, &limits).unwrap();
-
-        // Second frame: different position
-        let frame2 = make_raw_frame(
-            1,
-            0,
-            0,
-            2,
-            2,
-            vec![2, 2, 2, 2], // All blue
-            DisposalMethod::Keep,
-            None,
-        );
-
-        let composed = screen.process_frame(&frame2, &stats, &limits).unwrap();
-
-        // Frame1 covered (1,1)-(2,2) = indices 5,6,9,10
-        // Frame2 covered (0,0)-(1,1) = indices 0,1,4,5
-        // Overlap is at index 5 (position 1,1)
-
-        // Index 6 (2,1): was red from frame1, restored to transparent by disposal, not touched by frame2
-        assert_eq!(composed.pixels[6], Rgba::TRANSPARENT);
-        // Index 9 (1,2): was red from frame1, restored to transparent by disposal, not touched by frame2
-        assert_eq!(composed.pixels[9], Rgba::TRANSPARENT);
-
-        // Index 5 (1,1): was red, restored to transparent, then overwritten by frame2's blue
-        assert_eq!(composed.pixels[5], Rgba::rgb(0, 0, 255));
-
-        // The area from frame2 should be blue
-        assert_eq!(composed.pixels[0], Rgba::rgb(0, 0, 255));
-        assert_eq!(composed.pixels[1], Rgba::rgb(0, 0, 255));
+        let mut screen = Screen::new(4, 4, Some(make_palette()), Some(1), &limits).unwrap();
+        let buf1 = [0u8; 4];
+        let frame1 = make_raw_frame(0, 1, 1, 2, 2, &buf1, DisposalMethod::Background, None);
+        let _ = screen.process_frame(frame1, &limits).unwrap();
+        let buf2 = [2u8; 4];
+        let frame2 = make_raw_frame(1, 0, 0, 2, 2, &buf2, DisposalMethod::Keep, None);
+        let composed = screen.process_frame(frame2, &limits).unwrap();
+        assert_eq!(composed.as_rgba()[6], Rgba::TRANSPARENT);
+        assert_eq!(composed.as_rgba()[9], Rgba::TRANSPARENT);
+        assert_eq!(composed.as_rgba()[5], Rgba::rgb(0, 0, 255));
+        assert_eq!(composed.as_rgba()[0], Rgba::rgb(0, 0, 255));
+        assert_eq!(composed.as_rgba()[1], Rgba::rgb(0, 0, 255));
     }
 
     #[test]
     fn disposal_previous_sequence() {
-        let stats = Stats::new();
         let limits = Limits::none();
-
-        let mut screen = Screen::new(4, 4, Some(make_palette()), Some(1), &stats, &limits).unwrap();
-
-        // First frame: blue in corner, Keep disposal
-        let frame1 = make_raw_frame(
-            0,
-            0,
-            0,
-            2,
-            2,
-            vec![2, 2, 2, 2], // All blue
-            DisposalMethod::Keep,
-            None,
-        );
-
-        let _ = screen.process_frame(&frame1, &stats, &limits).unwrap();
-
-        // Second frame: red overlay with Previous disposal
-        let frame2 = make_raw_frame(
-            1,
-            1,
-            1,
-            2,
-            2,
-            vec![0, 0, 0, 0], // All red
-            DisposalMethod::Previous,
-            None,
-        );
-
-        let _ = screen.process_frame(&frame2, &stats, &limits).unwrap();
-
-        // Third frame: should see the state before frame2
-        let frame3 = make_raw_frame(
-            2,
-            3,
-            3,
-            1,
-            1,
-            vec![3], // Yellow
-            DisposalMethod::Keep,
-            None,
-        );
-
-        let composed = screen.process_frame(&frame3, &stats, &limits).unwrap();
-
-        // Position (1,1) should be back to blue (from frame1), not red
-        assert_eq!(composed.pixels[5], Rgba::rgb(0, 0, 255));
+        let mut screen = Screen::new(4, 4, Some(make_palette()), Some(1), &limits).unwrap();
+        let b1 = [2u8; 4];
+        let _ = screen
+            .process_frame(
+                make_raw_frame(0, 0, 0, 2, 2, &b1, DisposalMethod::Keep, None),
+                &limits,
+            )
+            .unwrap();
+        let b2 = [0u8; 4];
+        let _ = screen
+            .process_frame(
+                make_raw_frame(1, 1, 1, 2, 2, &b2, DisposalMethod::Previous, None),
+                &limits,
+            )
+            .unwrap();
+        let b3 = [3u8; 1];
+        let composed = screen
+            .process_frame(
+                make_raw_frame(2, 3, 3, 1, 1, &b3, DisposalMethod::Keep, None),
+                &limits,
+            )
+            .unwrap();
+        assert_eq!(composed.as_rgba()[5], Rgba::rgb(0, 0, 255));
     }
 
     #[test]
     fn clip_oversized_frame() {
-        let stats = Stats::new();
         let limits = Limits::none();
-
-        let mut screen = Screen::new(4, 4, Some(make_palette()), None, &stats, &limits).unwrap();
-
-        // Frame that extends beyond canvas
-        let frame = make_raw_frame(
-            0,
-            2,
-            2,
-            4, // Would extend to x=6
-            4, // Would extend to y=6
-            vec![0; 16],
-            DisposalMethod::Keep,
-            None,
-        );
-
-        // Should not panic, just clip
-        let result = screen.process_frame(&frame, &stats, &limits);
-        assert!(result.is_ok());
+        let mut screen = Screen::new(4, 4, Some(make_palette()), None, &limits).unwrap();
+        let buf = [0u8; 16];
+        let frame = make_raw_frame(0, 2, 2, 4, 4, &buf, DisposalMethod::Keep, None);
+        assert!(screen.process_frame(frame, &limits).is_ok());
     }
 }

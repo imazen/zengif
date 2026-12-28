@@ -6,7 +6,7 @@ use zencodec::decode::{
     SinkError, StreamingDecode,
 };
 use zencodec::{Orientation, OrientationHint};
-use zengif::{EncoderConfig, FrameInput, GifDecoderConfig, Limits, Palette, Rgba, Unstoppable};
+use zengif::{EncodeRequest, EncoderConfig, FrameInput, GifDecoderConfig, Palette, Rgba};
 use zenpixels::{PixelBuf, PixelFormat, PixelView, PixelViewMut};
 
 const COLORS: [[u8; 3]; 6] = [
@@ -37,20 +37,20 @@ fn animation() -> Vec<u8> {
         .into_iter()
         .map(|[r, g, b]| Rgba::rgb(r, g, b))
         .collect();
-    let palette = Palette::from_rgba(pixels.clone());
-    let reverse = pixels.iter().copied().rev().collect();
-    zengif::encode_gif(
-        vec![
-            FrameInput::with_palette(3, 2, 7, pixels, palette.clone()),
-            FrameInput::with_palette(3, 2, 11, reverse, palette),
-        ],
-        3,
-        2,
-        EncoderConfig::new(),
-        Limits::default(),
-        &Unstoppable,
-    )
-    .unwrap()
+    let palette = Palette::new(COLORS.to_vec()).unwrap();
+    let reverse: Vec<_> = pixels.iter().copied().rev().collect();
+    let cfg = EncoderConfig::new();
+    EncodeRequest::new(&cfg)
+        .encode_frames(&[
+            FrameInput::from_rgba(3, 2, 7, &pixels)
+                .unwrap()
+                .with_remap_palette(palette.as_ref()),
+            FrameInput::from_rgba(3, 2, 11, &reverse)
+                .unwrap()
+                .with_remap_palette(palette.as_ref()),
+        ])
+        .unwrap()
+        .into_vec()
 }
 
 fn assert_pixels(

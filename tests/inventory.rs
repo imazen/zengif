@@ -3,7 +3,6 @@
 //! Depends on the `zencodec` inventory API (imazen/zencodec#133).
 #![cfg(feature = "inventory")]
 
-use enough::Unstoppable;
 use zencodec::decode::{DecodeJob, DecoderConfig};
 use zencodec::inventory::{Disposition as D, Inventory, MetadataKind, PartKind, PartTag};
 use zengif::GifDecoderConfig;
@@ -47,8 +46,9 @@ fn rows(inv: &Inventory) -> Vec<Row> {
 }
 
 fn decode_frames(g: &[u8]) -> Result<usize, String> {
-    zengif::decode_gif(g, zengif::Limits::none(), &Unstoppable)
-        .map(|(_, f, _)| f.len())
+    let cfg = GifDecoderConfig::new().with_limits(zengif::Limits::none());
+    zengif::decode_gif_with(g, &cfg, None)
+        .map(|out| out.frames().len())
         .map_err(|e| e.to_string())
 }
 
@@ -235,18 +235,18 @@ fn fixture_parts_are_pinned() {
 #[test]
 fn fixture_matches_the_decoder() {
     let g = fixture();
-    // NETSCAPE2.0 takes precedence over ANIMEXTS1.0.
-    let (meta, frames, _) = zengif::decode_gif(&g, zengif::Limits::none(), &Unstoppable).unwrap();
-    assert_eq!(frames.len(), 2);
-    assert_eq!(meta.repeat, zengif::Repeat::Count(3));
-    assert_eq!(meta.comments, ["hello"]);
+    let cfg = GifDecoderConfig::new().with_limits(zengif::Limits::none());
+    let out = zengif::decode_gif_with(&g, &cfg, None).unwrap();
+    assert_eq!(out.frames().len(), 2);
+    assert_eq!(out.metadata().repeat(), zengif::Repeat::Count(3));
+    assert_eq!(out.metadata().comments(), ["hello"]);
     let inv = inventory_of(&g);
     let image_data = inv
         .parts()
         .iter()
         .filter(|p| p.label() == Some("image data") && p.disposition() == D::ImageData)
         .count();
-    assert_eq!(image_data, frames.len());
+    assert_eq!(image_data, out.frames().len());
 }
 
 /// An unknown block introducer between frames: the decoder resynchronises the
@@ -338,19 +338,21 @@ fn animexts_loop_count_is_reported() {
     g.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0x00]);
     g.extend_from_slice(LZW_1X1);
     g.push(0x3B);
-    let (meta, _, _) = zengif::decode_gif(&g, zengif::Limits::none(), &Unstoppable).unwrap();
-    assert_eq!(meta.repeat, zengif::Repeat::Count(3));
-    assert_eq!(zengif::detect::probe(&g).unwrap().repeat, Some(3));
+    let cfg = GifDecoderConfig::new().with_limits(zengif::Limits::none());
+    let out = zengif::decode_gif_with(&g, &cfg, None).unwrap();
+    assert_eq!(out.metadata().repeat(), zengif::Repeat::Count(3));
+    assert_eq!(
+        zengif::detect::probe(&g).unwrap().repeat,
+        zengif::Repeat::Count(3)
+    );
 }
 
-/// A well-formed XMP extension (packet + 258-byte ramp) is consumed correctly
-/// by the length-walking probe, so it is not a bug there.
 #[test]
 fn xmp_extension_does_not_confuse_the_probe() {
     let g = fixture();
     let probe = zengif::detect::probe(&g).unwrap();
     assert_eq!(probe.frame_count, 2);
-    assert_eq!(probe.repeat, Some(3));
+    assert_eq!(probe.repeat, zengif::Repeat::Count(3));
 }
 
 // ── robustness of the walker itself ──────────────────────────────────
@@ -479,33 +481,33 @@ fn check_inventory_on_the_fixture() {
 /// round trip cannot be exact); run the inventory check on real encoder output.
 #[cfg(any(
     feature = "zenquant",
-    feature = "quantette",
+    feature = "__quantette",
     feature = "imagequant",
     feature = "quantizr",
     feature = "color_quant"
 ))]
 #[test]
 fn check_inventory_on_encoder_output() {
-    use zengif::{EncoderConfig, FrameInput, Repeat, Rgba, encode_gif};
+    use zengif::{EncodeRequest, EncoderConfig, FrameInput, Repeat, Rgba};
     let (w, h) = (24u16, 16u16);
     for frame_count in [1usize, 3] {
-        let frames: Vec<FrameInput> = (0..frame_count)
+        let bufs: Vec<Vec<Rgba>> = (0..frame_count)
             .map(|f| {
-                let px: Vec<Rgba> = (0..usize::from(w) * usize::from(h))
+                (0..usize::from(w) * usize::from(h))
                     .map(|i| Rgba::rgb((i * 7 + f * 60) as u8, (i * 3) as u8, (f * 90) as u8))
-                    .collect();
-                FrameInput::new(w, h, 10 + f as u16, px)
+                    .collect()
             })
             .collect();
-        let bytes = encode_gif(
-            frames,
-            w,
-            h,
-            EncoderConfig::new().repeat(Repeat::Infinite),
-            zengif::Limits::default(),
-            &Unstoppable,
-        )
-        .expect("encode");
+        let frames: Vec<FrameInput<'_>> = bufs
+            .iter()
+            .enumerate()
+            .map(|(f, px)| FrameInput::from_rgba(w, h, 10 + f as u16, px).unwrap())
+            .collect();
+        let cfg = EncoderConfig::new().with_repeat(Repeat::Infinite);
+        let bytes = EncodeRequest::new(&cfg)
+            .encode_frames(&frames)
+            .expect("encode")
+            .into_vec();
         zencodec_testkit::check_inventory(GifDecoderConfig::new(), &bytes)
             .unwrap_or_else(|e| panic!("{frame_count} frames: {e}"));
         assert!(
@@ -586,14 +588,14 @@ fn well_formed_files_have_no_image_data_tail() {
 #[test]
 fn native_comments_are_joined_across_sub_blocks_and_collected_after_frames() {
     let mut gif = common::fixture();
-    // Insert another comment before the trailer, after the second frame.
     let trailer = gif.iter().rposition(|&byte| byte == 0x3b).unwrap();
     gif.splice(
         trailer..trailer,
         b"\x21\xfe\x01\xc3\x01\xa9\0".iter().copied(),
     );
-    let (meta, _, _) = zengif::decode_gif(&gif, zengif::Limits::none(), &Unstoppable).unwrap();
-    assert_eq!(meta.comments, ["hello", "é"]);
+    let cfg = GifDecoderConfig::new().with_limits(zengif::Limits::none());
+    let out = zengif::decode_gif_with(&gif, &cfg, None).unwrap();
+    assert_eq!(out.metadata().comments(), ["hello", "é"]);
 }
 
 #[test]
@@ -603,8 +605,8 @@ fn comment_storage_obeys_the_decode_memory_limit() {
     gif.extend_from_slice(b"\0\x2c\0\0\0\0\x01\0\x01\0\0");
     gif.extend_from_slice(LZW_1X1);
     gif.push(0x3b);
-    let error =
-        zengif::decode_gif(&gif, zengif::Limits::none().max_memory(32), &Unstoppable).unwrap_err();
+    let cfg = GifDecoderConfig::new().with_limits(zengif::Limits::none().with_max_memory(32));
+    let error = zengif::decode_gif_with(&gif, &cfg, None).unwrap_err();
     assert!(matches!(
         error.error(),
         zengif::GifError::MemoryLimitExceeded { .. }

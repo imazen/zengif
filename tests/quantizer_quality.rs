@@ -20,7 +20,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 use std::time::{Duration, Instant};
-use zengif::{EncodeRequest, Limits, QuantizerBackend, Rgba, Unstoppable};
+use zengif::{EncodeRequest, QuantizerBackend, Rgba};
 
 /// Decode a PNG file to RGBA pixels.
 fn decode_png(path: &Path) -> Option<(Vec<Rgba>, u32, u32)> {
@@ -131,7 +131,6 @@ struct QuantizerResult {
 }
 
 /// Encode PNG pixels to GIF with a specific quantizer, decode, and measure quality.
-#[allow(deprecated)] // Testing deprecated quantizer_backend API
 fn test_quantizer_on_png(
     pixels: &[Rgba],
     width: u32,
@@ -149,38 +148,9 @@ fn test_quantizer_on_png(
         };
     }
 
-    let limits = Limits::default();
-
-    // Create encoder config with specific backend
-    let config = zengif::EncoderConfig::new().quantizer_backend(backend);
-
-    // Encode to GIF with timing
+    let config = zengif::EncoderConfig::new().with_quantizer(backend);
     let start = Instant::now();
-
-    let mut encoder = match EncodeRequest::new(
-        &config,
-        width.try_into().unwrap(),
-        height.try_into().unwrap(),
-    )
-    .limits(&limits)
-    .stop(&Unstoppable)
-    .build()
-    {
-        Ok(e) => e,
-        Err(_) => {
-            return QuantizerResult {
-                backend,
-                available: true,
-                ssim2_score: None,
-                mse_score: None,
-                output_size: None,
-                encode_time: None,
-            };
-        }
-    };
-
-    let input = zengif::FrameInput::new(width as u16, height as u16, 100, pixels.to_vec());
-    if encoder.add_frame(input).is_err() {
+    let Ok(input) = zengif::FrameInput::from_rgba(width as u16, height as u16, 100, pixels) else {
         return QuantizerResult {
             backend,
             available: true,
@@ -189,9 +159,9 @@ fn test_quantizer_on_png(
             output_size: None,
             encode_time: None,
         };
-    }
+    };
 
-    let output = match encoder.finish() {
+    let output = match EncodeRequest::new(&config).encode_frame(input) {
         Ok(out) => out,
         Err(_) => {
             return QuantizerResult {
@@ -206,10 +176,9 @@ fn test_quantizer_on_png(
     };
 
     let encode_time = start.elapsed();
-    let output_size = output.len();
+    let output_size = output.data().len();
 
-    // Decode the GIF back
-    let (_, decoded_frames, _stats) = match zengif::decode_gif(&output, limits, &Unstoppable) {
+    let decoded = match zengif::decode_gif(output.data()) {
         Ok(r) => r,
         Err(_) => {
             return QuantizerResult {
@@ -223,7 +192,7 @@ fn test_quantizer_on_png(
         }
     };
 
-    if decoded_frames.is_empty() {
+    if decoded.frames().is_empty() {
         return QuantizerResult {
             backend,
             available: true,
@@ -234,10 +203,9 @@ fn test_quantizer_on_png(
         };
     }
 
-    // Calculate metrics between original and decoded
-    let decoded = &decoded_frames[0];
-    let ssim2 = calculate_ssim2(pixels, &decoded.pixels, width as usize, height as usize);
-    let mse = calculate_mse(pixels, &decoded.pixels);
+    let frame = &decoded.frames()[0];
+    let ssim2 = calculate_ssim2(pixels, frame.as_rgba(), width as usize, height as usize);
+    let mse = calculate_mse(pixels, frame.as_rgba());
 
     QuantizerResult {
         backend,
@@ -702,40 +670,26 @@ mod quality_tests {
         let mut baseline_size = 0usize;
 
         for dither in dither_levels {
-            let limits = Limits::default();
-
-            // Create encoder with specific dithering
             let config = zengif::EncoderConfig::new()
-                .quantizer_backend(QuantizerBackend::Quantizr)
-                .dithering(dither);
+                .with_quantizer(QuantizerBackend::Quantizr)
+                .with_dithering(dither);
+            let input = zengif::FrameInput::from_rgba(width as u16, height as u16, 100, &pixels)
+                .expect("valid input");
+            let output = EncodeRequest::new(&config)
+                .encode_frame(input)
+                .expect("encode failed");
 
-            let mut encoder = EncodeRequest::new(
-                &config,
-                width.try_into().unwrap(),
-                height.try_into().unwrap(),
-            )
-            .limits(&limits)
-            .stop(&Unstoppable)
-            .build()
-            .expect("encoder creation failed");
-
-            let input = zengif::FrameInput::new(width as u16, height as u16, 100, pixels.clone());
-            encoder.add_frame(input).expect("add_frame failed");
-            let output = encoder.finish().expect("finish failed");
-
-            let output_size = output.len();
+            let output_size = output.data().len();
             if dither == 1.0 {
                 baseline_size = output_size;
             }
 
-            // Decode and measure quality
-            let (_, decoded_frames, _stats) =
-                zengif::decode_gif(&output, limits, &Unstoppable).expect("decode failed");
+            let decoded = zengif::decode_gif(output.data()).expect("decode failed");
 
-            let ssim2 = if !decoded_frames.is_empty() {
+            let ssim2 = if !decoded.frames().is_empty() {
                 calculate_ssim2(
                     &pixels,
-                    &decoded_frames[0].pixels,
+                    decoded.frames()[0].as_rgba(),
                     width as usize,
                     height as usize,
                 )

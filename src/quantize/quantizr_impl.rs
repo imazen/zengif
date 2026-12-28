@@ -1,75 +1,140 @@
-//! Quantizr quantizer backend.
+//! Stateless `quantizr` quantizer backend + per-animation remapper session.
 
-use super::{QuantizeConfig, QuantizedFrame, QuantizerTrait, compute_sample_indices};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use super::{
+    QuantizeConfig, QuantizedFrame, Quantizer, SharedPaletteRemapper, compute_sample_indices,
+    view_to_rgba,
+};
 use crate::error::{GifError, Result};
-use crate::types::Rgba;
-use enough::Stop;
+use crate::types::{Palette, PaletteRef, is_gif_transparent};
+use how_far::Pulse;
 use whereat::at;
+use zenpixels::PixelView;
 
-/// Quantizr-based quantizer.
-///
-/// Uses the quantizr library for fast color quantization.
-/// MIT licensed, good balance of speed and quality.
-pub struct QuantizrQuantizer {
-    /// Cached palette bytes for shared palette mode.
-    shared_palette: Option<Vec<u8>>,
-    /// Cached QuantizeResult for reuse in shared palette mode.
-    /// Contains the VP-tree for nearest-color search.
-    /// Reusing this across frames avoids re-quantizing each frame.
-    cached_result: Option<quantizr::QuantizeResult>,
-    /// Reserved transparent slot for multi-frame shared palettes when the source
-    /// frames themselves had no transparent pixels.
-    shared_transparent_index: Option<u8>,
-}
+/// Stateless, thread-safe `quantizr` quantizer (`Send + Sync + Clone`).
+#[derive(Debug, Clone, Default)]
+pub struct QuantizrQuantizer;
 
 impl QuantizrQuantizer {
-    /// Create a new quantizr-based quantizer.
-    pub fn new() -> Self {
-        Self {
-            shared_palette: None,
-            cached_result: None,
-            shared_transparent_index: None,
-        }
+    /// Create a new `quantizr` quantizer.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
     }
 
-    /// Find the most transparent color index in a palette.
     fn find_transparent_index(palette: &quantizr::Palette) -> Option<u8> {
         let colors = &palette.entries[..palette.count as usize];
         colors
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.a < 128)
+            .filter(|(_, c)| is_gif_transparent(c.a))
             .max_by_key(|(_, c)| 255 - c.a)
             .map(|(i, _)| i as u8)
     }
 
-    /// Convert quantizr palette to GIF palette bytes (RGB only).
-    fn palette_to_bytes(palette: &quantizr::Palette) -> Vec<u8> {
+    fn palette_entries(palette: &quantizr::Palette) -> Vec<[u8; 3]> {
         let colors = &palette.entries[..palette.count as usize];
-        colors.iter().flat_map(|c| [c.r, c.g, c.b]).collect()
+        colors.iter().map(|c| [c.r, c.g, c.b]).collect()
     }
 }
 
-impl Default for QuantizrQuantizer {
-    fn default() -> Self {
-        Self::new()
-    }
+struct QuantizrRemapper {
+    palette: Palette,
+    cached_result: quantizr::QuantizeResult,
+    transparent_index: Option<u8>,
 }
 
-impl QuantizerTrait for QuantizrQuantizer {
-    fn quantize_frame(
+impl SharedPaletteRemapper for QuantizrRemapper {
+    fn palette(&self) -> PaletteRef<'_> {
+        self.palette.as_ref()
+    }
+
+    fn transparent_index(&self) -> Option<u8> {
+        self.transparent_index
+    }
+
+    fn remap(
         &mut self,
-        pixels: &[Rgba],
-        width: u16,
-        height: u16,
-        _background: Option<&[Rgba]>,
+        view: PixelView<'_>,
+        _background: Option<PixelView<'_>>,
         config: &QuantizeConfig,
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<QuantizedFrame> {
+        use quantizr::Image;
+
+        let active = pulse.unwrap_or(&how_far::NoPulse);
+        let pixels = view_to_rgba(&view, active)?;
+        let pixel_bytes: &[u8] = bytemuck::cast_slice(&pixels);
+        let width = view.width() as usize;
+        let height = view.height() as usize;
+
+        self.cached_result
+            .set_dithering_level(config.dithering)
+            .map_err(|_| {
+                at!(GifError::QuantizationFailed {
+                    message: "invalid dithering level"
+                })
+            })?;
+
+        let image = Image::new(pixel_bytes, width, height).map_err(|_| {
+            at!(GifError::QuantizationFailed {
+                message: "failed to create quantizr image"
+            })
+        })?;
+
+        let mut indexed = Vec::new();
+        indexed.try_reserve_exact(pixels.len()).map_err(|_| {
+            at!(GifError::AllocationFailed {
+                requested: pixels.len() as u64,
+            })
+        })?;
+        indexed.resize(pixels.len(), 0);
+        self.cached_result
+            .remap_image(&image, &mut indexed)
+            .map_err(|_| {
+                at!(GifError::QuantizationFailed {
+                    message: "remapping failed"
+                })
+            })?;
+
+        if let Some(ti) = self.transparent_index {
+            for (i, p) in pixels.iter().enumerate() {
+                if is_gif_transparent(p.a) {
+                    indexed[i] = ti;
+                }
+            }
+        }
+
+        Ok(QuantizedFrame {
+            palette: self.palette.clone(),
+            indices: indexed,
+            transparent_index: self.transparent_index,
+        })
+    }
+}
+
+impl Quantizer for QuantizrQuantizer {
+    fn name(&self) -> &str {
+        "quantizr"
+    }
+
+    fn quantize(
+        &self,
+        view: PixelView<'_>,
+        config: &QuantizeConfig,
+        pulse: Option<&dyn Pulse>,
     ) -> Result<QuantizedFrame> {
         use quantizr::{Image, Options, QuantizeResult};
 
-        // Convert pixels to bytes
-        let pixel_bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
-        let image = Image::new(&pixel_bytes, width as usize, height as usize).map_err(|_| {
+        let active = pulse.unwrap_or(&how_far::NoPulse);
+        let pixels = view_to_rgba(&view, active)?;
+        let pixel_bytes: &[u8] = bytemuck::cast_slice(&pixels);
+        let width = view.width() as usize;
+        let height = view.height() as usize;
+
+        let image = Image::new(pixel_bytes, width, height).map_err(|_| {
             at!(GifError::QuantizationFailed {
                 message: "failed to create quantizr image"
             })
@@ -83,68 +148,67 @@ impl QuantizerTrait for QuantizrQuantizer {
         })?;
 
         let mut result = QuantizeResult::quantize(&image, &options);
-
-        // Apply dithering level from config (0.0 = none, 1.0 = full)
-        // Lower dithering = smaller files but potentially more banding
         result.set_dithering_level(config.dithering).map_err(|_| {
             at!(GifError::QuantizationFailed {
                 message: "invalid dithering level"
             })
         })?;
 
-        let mut indexed = vec![0u8; width as usize * height as usize];
+        let mut indexed = Vec::new();
+        indexed.try_reserve_exact(pixels.len()).map_err(|_| {
+            at!(GifError::AllocationFailed {
+                requested: pixels.len() as u64,
+            })
+        })?;
+        indexed.resize(pixels.len(), 0);
         result.remap_image(&image, &mut indexed).map_err(|_| {
             at!(GifError::QuantizationFailed {
                 message: "remapping failed"
             })
         })?;
 
-        let palette = result.get_palette();
-
+        let pal = result.get_palette();
         Ok(QuantizedFrame {
-            palette: Self::palette_to_bytes(palette),
-            pixels: indexed,
-            transparent_index: Self::find_transparent_index(palette),
+            palette: Palette::new(Self::palette_entries(pal))?,
+            indices: indexed,
+            transparent_index: Self::find_transparent_index(pal),
         })
     }
 
     fn build_shared_palette(
-        &mut self,
-        frames: &[&[Rgba]],
-        width: u16,
-        height: u16,
+        &self,
+        frames: &[PixelView<'_>],
         config: &QuantizeConfig,
-        stop: &dyn Stop,
-    ) -> Result<Vec<u8>> {
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<Box<dyn SharedPaletteRemapper>> {
         use quantizr::{Histogram, Image, Options, QuantizeResult};
 
-        stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
+        let active = pulse.unwrap_or(&how_far::NoPulse);
+        active.check().map_err(|r| at!(GifError::Cancelled(r)))?;
 
         let mut histogram = Histogram::new();
         let sample_indices = compute_sample_indices(frames.len(), config.max_palette_frames);
+        let mut any_transparent = false;
 
         for &idx in &sample_indices {
-            stop.check().map_err(|r| at!(GifError::Cancelled(r)))?;
-
-            let frame_pixels = frames[idx];
-            let pixel_bytes: Vec<u8> = frame_pixels
-                .iter()
-                .flat_map(|p| [p.r, p.g, p.b, p.a])
-                .collect();
+            active.check().map_err(|r| at!(GifError::Cancelled(r)))?;
+            let v = &frames[idx];
+            let pixels = view_to_rgba(v, active)?;
+            if !any_transparent && pixels.iter().any(|p| is_gif_transparent(p.a)) {
+                any_transparent = true;
+            }
+            let pixel_bytes: &[u8] = bytemuck::cast_slice(&pixels);
             let image =
-                Image::new(&pixel_bytes, width as usize, height as usize).map_err(|_| {
+                Image::new(pixel_bytes, v.width() as usize, v.height() as usize).map_err(|_| {
                     at!(GifError::QuantizationFailed {
                         message: "failed to create quantizr image for histogram"
                     })
                 })?;
-
             histogram.add_image(&image);
         }
 
         let needs_transparent = config.use_background
-            && (frames.len() > 1
-                || config.force_transparent
-                || frames.iter().any(|f| f.iter().any(|p| p.a < 128)));
+            && (frames.len() > 1 || config.force_transparent || any_transparent);
         let mut options = Options::default();
         options
             .set_max_colors(if needs_transparent { 255 } else { 256 })
@@ -155,206 +219,26 @@ impl QuantizerTrait for QuantizrQuantizer {
             })?;
 
         let mut result = QuantizeResult::quantize_histogram(&histogram, &options);
-
-        // Set dithering level so cached result is ready for remap calls.
         result.set_dithering_level(config.dithering).map_err(|_| {
             at!(GifError::QuantizationFailed {
                 message: "invalid dithering level"
             })
         })?;
 
-        let palette = result.get_palette();
-        let mut palette_bytes = Self::palette_to_bytes(palette);
-        let mut transparent_index = Self::find_transparent_index(palette);
-        if needs_transparent && transparent_index.is_none() && palette_bytes.len() / 3 < 256 {
-            let slot = (palette_bytes.len() / 3) as u8;
-            palette_bytes.extend_from_slice(&[0, 0, 0]);
+        let pal = result.get_palette();
+        let mut entries = Self::palette_entries(pal);
+        let mut transparent_index = Self::find_transparent_index(pal);
+        if needs_transparent && transparent_index.is_none() && entries.len() < 256 {
+            let slot = entries.len() as u8;
+            entries.push([0, 0, 0]);
             transparent_index = Some(slot);
         }
+        let palette = Palette::new(entries)?;
 
-        self.shared_palette = Some(palette_bytes.clone());
-        self.cached_result = Some(result);
-        self.shared_transparent_index = transparent_index;
-
-        Ok(palette_bytes)
-    }
-
-    fn quantize_frame_with_palette(
-        &mut self,
-        pixels: &[Rgba],
-        width: u16,
-        height: u16,
-        _background: Option<&[Rgba]>,
-        config: &QuantizeConfig,
-    ) -> Result<QuantizedFrame> {
-        use quantizr::Image;
-
-        let palette_bytes = self.shared_palette.as_ref().ok_or_else(|| {
-            at!(GifError::QuantizationFailed {
-                message: "no shared palette - call build_shared_palette first"
-            })
-        })?;
-        let palette_bytes = palette_bytes.clone();
-
-        let result = self.cached_result.as_mut().ok_or_else(|| {
-            at!(GifError::QuantizationFailed {
-                message: "no cached quantize result - call build_shared_palette first"
-            })
-        })?;
-
-        // Update dithering level if it changed since palette was built.
-        result.set_dithering_level(config.dithering).map_err(|_| {
-            at!(GifError::QuantizationFailed {
-                message: "invalid dithering level"
-            })
-        })?;
-
-        // Convert pixels to bytes
-        let pixel_bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
-        let image = Image::new(&pixel_bytes, width as usize, height as usize).map_err(|_| {
-            at!(GifError::QuantizationFailed {
-                message: "failed to create quantizr image"
-            })
-        })?;
-
-        let mut indexed = vec![0u8; width as usize * height as usize];
-        result.remap_image(&image, &mut indexed).map_err(|_| {
-            at!(GifError::QuantizationFailed {
-                message: "remapping failed"
-            })
-        })?;
-
-        let palette = result.get_palette();
-        let transparent_index = self
-            .shared_transparent_index
-            .or_else(|| Self::find_transparent_index(palette));
-
-        if let Some(ti) = transparent_index {
-            for (i, p) in pixels.iter().enumerate() {
-                if p.a < 128 {
-                    indexed[i] = ti;
-                }
-            }
-        }
-
-        Ok(QuantizedFrame {
-            palette: palette_bytes,
-            pixels: indexed,
+        Ok(Box::new(QuantizrRemapper {
+            palette,
+            cached_result: result,
             transparent_index,
-        })
-    }
-
-    fn reset(&mut self) {
-        self.shared_palette = None;
-        self.cached_result = None;
-        self.shared_transparent_index = None;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quantizr_quantize_single_frame() {
-        let mut quantizer = QuantizrQuantizer::new();
-        let config = QuantizeConfig::default();
-
-        let pixels = vec![Rgba::rgb(255, 0, 0); 16];
-        let result = quantizer
-            .quantize_frame(&pixels, 4, 4, None, &config)
-            .expect("quantization should succeed");
-
-        assert!(!result.palette.is_empty());
-        assert_eq!(result.pixels.len(), 16);
-    }
-
-    #[test]
-    fn quantizr_shared_palette_reuses_result() {
-        let mut quantizer = QuantizrQuantizer::new();
-        let config = QuantizeConfig {
-            dithering: 0.0,
-            ..QuantizeConfig::default()
-        };
-        let stop = enough::Unstoppable;
-
-        // Two distinct frames: red and blue
-        let red_frame = vec![Rgba::rgb(255, 0, 0); 16];
-        let blue_frame = vec![Rgba::rgb(0, 0, 255); 16];
-        let frames: Vec<&[Rgba]> = vec![&red_frame, &blue_frame];
-
-        let palette_bytes = quantizer
-            .build_shared_palette(&frames, 4, 4, &config, &stop)
-            .expect("palette should build");
-
-        // Verify the cached result exists
-        assert!(quantizer.cached_result.is_some());
-
-        // Remap both frames using cached result
-        let red_result = quantizer
-            .quantize_frame_with_palette(&red_frame, 4, 4, None, &config)
-            .expect("remap red should work");
-        let blue_result = quantizer
-            .quantize_frame_with_palette(&blue_frame, 4, 4, None, &config)
-            .expect("remap blue should work");
-
-        // Both frames should use the same shared palette
-        assert_eq!(red_result.palette, palette_bytes);
-        assert_eq!(blue_result.palette, palette_bytes);
-
-        // All pixels in each frame should map to the same index (uniform color)
-        assert!(red_result.pixels.iter().all(|&p| p == red_result.pixels[0]));
-        assert!(
-            blue_result
-                .pixels
-                .iter()
-                .all(|&p| p == blue_result.pixels[0])
-        );
-
-        // Red and blue should map to different palette entries
-        assert_ne!(red_result.pixels[0], blue_result.pixels[0]);
-
-        // Verify the indices point to correct colors in the palette
-        let red_idx = red_result.pixels[0] as usize;
-        let blue_idx = blue_result.pixels[0] as usize;
-        let red_color = &palette_bytes[red_idx * 3..red_idx * 3 + 3];
-        let blue_color = &palette_bytes[blue_idx * 3..blue_idx * 3 + 3];
-
-        // Red entry should be mostly red
-        assert!(
-            red_color[0] > 200 && red_color[1] < 50 && red_color[2] < 50,
-            "expected red, got RGB({}, {}, {})",
-            red_color[0],
-            red_color[1],
-            red_color[2]
-        );
-        // Blue entry should be mostly blue
-        assert!(
-            blue_color[0] < 50 && blue_color[1] < 50 && blue_color[2] > 200,
-            "expected blue, got RGB({}, {}, {})",
-            blue_color[0],
-            blue_color[1],
-            blue_color[2]
-        );
-    }
-
-    #[test]
-    fn quantizr_reset_clears_cached_result() {
-        let mut quantizer = QuantizrQuantizer::new();
-        let config = QuantizeConfig::default();
-        let stop = enough::Unstoppable;
-
-        let pixels = vec![Rgba::rgb(128, 128, 128); 16];
-        let frames: Vec<&[Rgba]> = vec![&pixels];
-
-        quantizer
-            .build_shared_palette(&frames, 4, 4, &config, &stop)
-            .expect("palette should build");
-        assert!(quantizer.cached_result.is_some());
-        assert!(quantizer.shared_palette.is_some());
-
-        quantizer.reset();
-        assert!(quantizer.cached_result.is_none());
-        assert!(quantizer.shared_palette.is_none());
+        }))
     }
 }

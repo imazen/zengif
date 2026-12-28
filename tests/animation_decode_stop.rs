@@ -80,10 +80,11 @@ impl Stop for Pulse {
 #[test]
 fn compressed_read_cancellation_is_terminal_and_keeps_its_reason() {
     let stop = Pulse(AtomicUsize::new(0));
+    let pulse = how_far::StopOnly::borrowed(&stop);
     let result = zengif::Decoder::new(
         std::io::Cursor::new(animation()),
         zengif::Limits::default(),
-        &stop,
+        Some(&pulse),
     );
     let error = match result {
         Ok(_) => panic!("read_exact retried cancellation"),
@@ -128,22 +129,17 @@ fn borrowed_cancellation_is_polled_inside_skip_loop() {
 fn exact_frame_limit_allows_eof_but_rejects_an_extra_frame() {
     for mode in 0..3 {
         for limit in [2, 3] {
-            let mut limits = zengif::Limits::default();
-            limits.max_frame_count = Some(limit);
-            let mut decoder = zengif::Decoder::new(
-                std::io::Cursor::new(animation()),
-                limits,
-                &enough::Unstoppable,
-            )
-            .unwrap();
+            let limits = zengif::Limits::default().with_max_frame_count(limit);
+            let mut decoder =
+                zengif::Decoder::new(std::io::Cursor::new(animation()), limits, None).unwrap();
             // The take API transfers the canvas and is intentionally final.
             for _ in 1..limit {
-                assert!(decoder.next_frame().unwrap().is_some());
+                assert!(decoder.next_frame(None).unwrap().is_some());
             }
             let mut next = || match mode {
-                0 => decoder.next_frame().map(|x| x.is_some()),
-                1 => decoder.next_frame_take().map(|x| x.is_some()),
-                _ => decoder.with_next_frame(|_, _, _| ()).map(|x| x.is_some()),
+                0 => decoder.next_frame(None).map(|x| x.is_some()),
+                1 => decoder.next_frame_take(None).map(|x| x.is_some()),
+                _ => decoder.with_next_frame(None, |_| ()).map(|x| x.is_some()),
             };
             assert!(next().unwrap());
             if limit == 3 {

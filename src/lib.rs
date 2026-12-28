@@ -1,139 +1,78 @@
 //! # zengif
 //!
-//! Server-side GIF codec with zero-trust design, memory bounds, streaming,
-//! and full animation transparency support.
-//!
-//! ## Features
-//!
-//! - **Streaming decode/encode**: Process GIFs without loading entire file
-//! - **Complete animation support**: Disposal methods, transparency, timing
-//! - **Memory bounded**: Configurable limits, reject oversized inputs
-//! - **Production ready**: Error tracing via `whereat`, cancellation via `enough`
-//! - **Zero-trust**: Validate all inputs, handle malformed data gracefully
-//! - **no_std compatible**: Works with `alloc` only (disable `std` feature)
+//! Pure safe-Rust GIF codec with zero-trust resource limits, streaming decode/encode,
+//! wire-level pre-indexed encoding (`RawEncoder`), full animation transparency support,
+//! and `no_std + alloc` compatibility.
 //!
 //! ## Quick Start
 //!
 //! ### Decoding
 //!
 //! ```rust,no_run
-//! use zengif::{DecodeEvent, IncrementalDecoder, Limits, Unstoppable};
+//! use zengif::{DecodeEvent, IncrementalDecoder, Limits};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let data = std::fs::read("animation.gif")?;
-//! let mut decoder = IncrementalDecoder::new(Limits::default(), &Unstoppable);
+//! let mut decoder = IncrementalDecoder::new(Limits::default());
 //! let mut remaining = data.as_slice();
 //! loop {
-//!     let (used, event) = decoder.push(remaining)?;
-//!     remaining = &remaining[used..];
-//!     match event {
+//!     let outcome = decoder.push(remaining, None)?;
+//!     remaining = &remaining[outcome.consumed()..];
+//!     match outcome.event() {
 //!         DecodeEvent::Frame { delay, .. } => {
 //!             let frame = decoder.frame().expect("frame event provides pixels");
-//!             println!("{}×{} for {} centiseconds", frame.width(), frame.height(), delay);
+//!             println!("{}×{} for {} cs", frame.width(), frame.height(), delay);
 //!         }
 //!         DecodeEvent::NeedInput => {
-//!             decoder.finish()?;
+//!             decoder.finish(None)?;
 //!             break;
 //!         }
 //!         DecodeEvent::Done => break,
 //!         _ => {}
 //!     }
 //! }
-//!
-//! // Access memory stats after decoding
-//! println!("Memory used: {} bytes", decoder.stats().peak());
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! ### Encoding
+//! ### Pre-Indexed Encoding (`RawEncoder`)
 //!
 //! ```rust,no_run
-//! use zengif::{
-//!     EncodeRequest, EncoderConfig, FrameInput, Limits, Palette, Repeat, Rgba, Unstoppable,
-//! };
+//! use zengif::{DisposalMethod, Palette, RawEncoder, RawEncoderConfig, RawFrameRef, Repeat};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let config = EncoderConfig::new().repeat(Repeat::Infinite);
-//! let limits = Limits::default();
-//!
-//! let mut encoder = EncodeRequest::new(&config, 100, 100)
-//!     .limits(&limits)
-//!     .stop(&Unstoppable)
-//!     .build()?;
-//!
-//! let pixels: Vec<Rgba> = vec![Rgba::rgb(255, 0, 0); 100 * 100];
-//! let palette = Palette::from_rgb_bytes(&[255, 0, 0, 0, 0, 0]);
-//! encoder.add_frame(FrameInput::with_palette(100, 100, 10, pixels, palette))?;
-//!
-//! let output: Vec<u8> = encoder.finish()?;
-//! std::fs::write("output.gif", &output)?;
+//! let palette = Palette::new(vec![[255, 0, 0], [0, 255, 0]])?;
+//! let config = RawEncoderConfig::new(2, 2)?
+//!     .with_global_palette(palette)
+//!     .with_repeat(Repeat::Infinite);
+//! let mut encoder = RawEncoder::new(config)?;
+//! let indices = [0u8, 1, 1, 0];
+//! let frame = RawFrameRef::new(2, 2, &indices)?
+//!     .with_delay(10)
+//!     .with_disposal(DisposalMethod::Background);
+//! encoder.add_frame(frame, None)?;
+//! let encoded = encoder.finish(None)?;
+//! std::fs::write("output.gif", encoded.data())?;
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! ## Memory Tracking
-//!
-//! Read tracked buffer usage via [`IncrementalDecoder::stats`] and bound it
-//! with [`Limits::max_memory`].
-//!
-//! ## Cancellation
-//!
-//! Operations support cooperative cancellation via the `enough` crate:
+//! ### High-Level Quantizing Encoding (`Encoder` / `EncodeRequest`)
 //!
 //! ```rust,no_run
-//! use almost_enough::Stopper;
-//! use zengif::{IncrementalDecoder, Limits};
+//! use zengif::{EncodeRequest, FrameInput, GifEncoderConfig, Palette, Repeat, Rgba};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let stop = Stopper::new();
-//! let stop_clone = stop.clone();
-//!
-//! // In another thread:
-//! // stop_clone.cancel();
-//!
-//! let mut decoder = IncrementalDecoder::new(Limits::default(), &stop);
-//! let _ = decoder.push(b"GIF89a")?;
+//! let config = GifEncoderConfig::new().with_repeat(Repeat::Infinite);
+//! let pixels = vec![Rgba::rgb(255, 0, 0); 100 * 100];
+//! let palette = Palette::from_rgb_bytes(&[255, 0, 0, 0, 0, 0])?;
+//! let frame = FrameInput::from_rgba(100, 100, 10, &pixels)?
+//!     .with_remap_palette(palette.as_ref());
+//! let encoded = EncodeRequest::new(&config).encode_frame(frame)?;
+//! std::fs::write("output.gif", encoded.data())?;
 //! # Ok(())
 //! # }
 //! ```
-//!
-//! ## Feature Flags
-//!
-//! - **`std`** (default): Enables `std::io` adapters including the `Decoder` reader
-//! - **`imgref-interop`**: Interop with the `imgref` crate
-//!
-//! ### Color Quantization Backends
-//!
-//! The `zenquant` backend works with `alloc` alone. The other backends require `std`.
-//!
-//! | Feature | Quality | Speed | File Size | License | Use Case |
-//! |---------|---------|-------|-----------|---------|----------|
-//! | `imagequant` | **Best** | Medium | **Smallest** | GPL-3.0-or-later | **Recommended** - LZW-aware dithering |
-//! | `quantizr` | Good | Fast | Medium | MIT | Best MIT-licensed option |
-//! | `color_quant` | Good | **Fastest** | Large | MIT | High-throughput servers |
-//!
-//! Configure the quantizer using the `Quantizer` enum:
-//!
-//! ```rust,ignore
-//! use zengif::{EncoderConfig, Quantizer};
-//!
-//! // Use imagequant (recommended) for best quality
-//! let config = EncoderConfig::new()
-//!     .quantizer(Quantizer::imagequant());
-//!
-//! // Use quantizr (MIT) for permissive licensing
-//! let config = EncoderConfig::new()
-//!     .quantizer(Quantizer::quantizr_with_dithering(0.3));
-//!
-//! // Auto-select best available
-//! let config = EncoderConfig::new()
-//!     .quantizer(Quantizer::auto());
-//! ```
-//!
-//! Without any quantization feature, zengif is purely MIT/Apache-2.0 licensed.
-//!
-//! [imagequant-license]: https://supso.org/projects/pngquant
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
@@ -148,6 +87,7 @@ whereat::define_at_crate_info!();
 
 // Internal modules
 mod alloc_util;
+mod codec;
 mod decode;
 /// GIF source analysis and re-encoding recommendations.
 pub mod detect;
@@ -156,6 +96,8 @@ mod encode;
 mod error;
 mod gif;
 pub mod heuristics;
+#[cfg(feature = "inventory")]
+mod inventory;
 mod limits;
 mod quantize;
 mod screen;
@@ -165,75 +107,65 @@ mod stats;
 mod stop;
 mod types;
 
-// Public API
-pub use decode::{DecodeEvent, IncrementalDecoder, decode_gif};
-#[cfg(feature = "std")]
-pub use decode::{Decoder, FrameIterator};
-#[cfg(all(feature = "std", feature = "__expert"))]
-pub use encode::InternalParams;
-pub use encode::{EncodeRequest, Encoder, EncoderConfig, PaletteStrategy, encode_gif};
-#[cfg(any(
-    feature = "zenquant",
-    feature = "quantette",
-    feature = "imagequant",
-    feature = "quantizr",
-    feature = "color_quant"
-))]
-pub use encode::{encode_gif_shared_palette, encode_gif_with_quantizer};
-pub use error::{DecodeError, EncodeError, GifError, Result};
-pub use limits::{FrameBounds, Limits};
-#[cfg(all(feature = "std", feature = "color_quant"))]
-pub use quantize::ColorQuantQuantizer;
-#[cfg(all(feature = "std", feature = "imagequant"))]
-pub use quantize::ImagequantQuantizer;
-#[cfg(all(feature = "std", feature = "quantette"))]
-pub use quantize::QuantetteQuantizer;
-#[cfg(any(
-    feature = "zenquant",
-    feature = "quantette",
-    feature = "imagequant",
-    feature = "quantizr",
-    feature = "color_quant"
-))]
-pub use quantize::Quantizer;
-#[cfg(all(feature = "std", feature = "quantizr"))]
-pub use quantize::QuantizrQuantizer;
-#[cfg(feature = "zenquant")]
-pub use quantize::ZenquantQuantizer;
-pub use quantize::{QuantizeConfig, QuantizedFrame, QuantizerBackend, QuantizerTrait};
-pub use screen::{Screen, ScreenBuilder};
-pub use stats::{
-    Stats, StatsSnapshot, TrackedAlloc, tracked_vec_filled, tracked_vec_with_capacity,
-};
-pub use types::{
-    ComposedFrame, DisposalMethod, FrameInput, Metadata, Palette, RawFrame, Repeat, Rgba,
-};
-
-// #[cfg(feature = "zennode")]
-// pub mod zennode_defs;
-
-mod codec;
-#[cfg(feature = "inventory")]
-mod inventory;
-
-/// Sweep-plan construction over the encoder knob space (variant-
-/// generation playbook; see `zenjpeg/docs/VARIANT_GENERATION.md`).
-/// Requires `std` and at least one quantizer feature.
+/// Sweep-plan construction over the encoder knob space.
 #[cfg(all(
     feature = "std",
     any(
         feature = "zenquant",
-        feature = "quantette",
+        feature = "__quantette",
         feature = "imagequant",
         feature = "quantizr",
         feature = "color_quant"
     )
 ))]
 pub mod sweep;
-pub use codec::{
-    GifAnimationFrameDecoder, GifAnimationFrameEncoder, GifCustomParams, GifDecodeJob, GifDecoder,
-    GifDecoderConfig, GifEncodeJob, GifEncoder, GifEncoderConfig,
+
+// Public API — Decode
+pub use decode::{
+    DecodeEvent, DecodeRequest, IncrementalDecoder, PushOutcome, decode_gif, decode_gif_with,
+};
+#[cfg(feature = "std")]
+pub use decode::{Decoder, FrameIterator};
+
+// Public API — Encode
+#[cfg(all(feature = "std", feature = "__expert"))]
+pub use encode::InternalParams;
+pub use encode::{
+    EncodeRequest, Encoder, EncoderConfig, GifEncoderConfig, RawEncoder, RawEncoderConfig,
+    encode_gif, encode_raw_gif,
 };
 
-// Re-export enough for user convenience
-pub use enough::{Stop, Unstoppable};
+// Public API — Errors & Limits
+pub use error::{DecodeError, EncodeError, GifError, Result};
+pub use limits::{FrameBounds, Limits};
+
+// Public API — Quantization
+#[cfg(feature = "color_quant")]
+pub use quantize::ColorQuantQuantizer;
+#[cfg(feature = "imagequant")]
+pub use quantize::ImagequantQuantizer;
+#[cfg(feature = "__quantette")]
+#[doc(hidden)]
+pub use quantize::QuantetteQuantizer;
+#[cfg(feature = "quantizr")]
+pub use quantize::QuantizrQuantizer;
+#[cfg(feature = "zenquant")]
+pub use quantize::ZenquantQuantizer;
+pub use quantize::{
+    QuantizeConfig, QuantizedFrame, Quantizer, QuantizerBackend, SharedPaletteRemapper,
+};
+
+// Public API — Compositing Screen
+pub use screen::{Screen, ScreenBuilder};
+
+// Public API — Core Types
+pub use types::{
+    ComposedFrame, ComposedFrameRef, DisposalMethod, EncodedGif, EncodedGifInfo, FrameInput,
+    FrameStep, GifDecodeOutput, Metadata, Palette, PaletteRef, RawFrame, RawFrameRef, Repeat, Rgba,
+};
+
+// Public API — zencodec Implementations
+pub use codec::{
+    DecoderConfig, GifAnimationFrameDecoder, GifAnimationFrameEncoder, GifCustomParams,
+    GifDecodeJob, GifDecoder, GifDecoderConfig, GifEncodeJob, GifEncoder, GifStreamingDecoder,
+};

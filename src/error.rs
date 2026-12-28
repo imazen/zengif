@@ -97,26 +97,56 @@ pub enum GifError {
 
     /// Frame is missing a required color palette.
     ///
-    /// **Never constructed by this crate today.** A frame with neither a local
-    /// nor a global palette composites against an all-transparent lookup table
-    /// (`Screen::process_frame_in_place`) instead of failing, which is what
-    /// browsers do. Kept for a caller that wants strict mode.
+    /// Returned by [`crate::RawEncoder`] when a frame has neither a local
+    /// palette nor a configured global palette.
     #[error("frame {frame_index} is missing color palette")]
     MissingPalette {
         /// Frame index.
         frame_index: usize,
     },
 
-    /// Invalid disposal method value.
-    ///
-    /// **Never constructed by this crate today.** The `gif` crate normalises the
-    /// 3-bit disposal field before zengif sees it, and
-    /// `DisposalMethod::from(frame_info.dispose)` maps every remaining value to
-    /// a defined behaviour, so there is no value left to reject.
-    #[error("invalid disposal method value: {value}")]
-    InvalidDisposalMethod {
-        /// The invalid value.
-        value: u8,
+    /// Caller-supplied palette is empty, has >256 entries, or non-multiple-of-3 RGB bytes.
+    #[error("invalid palette: {message}")]
+    InvalidPalette {
+        /// Description of why the palette is invalid.
+        message: &'static str,
+    },
+
+    /// A pre-indexed frame pixel or transparent index exceeds the active palette length.
+    #[error("palette index {index} out of bounds for palette of length {palette_len}")]
+    PaletteIndexOutOfBounds {
+        /// Out-of-range index value.
+        index: u8,
+        /// Active palette length (1..=256).
+        palette_len: usize,
+    },
+
+    /// Background color index exceeds the global palette length (or no global palette is set).
+    #[error("background color index {index} out of bounds for palette of length {palette_len}")]
+    InvalidBackgroundIndex {
+        /// Out-of-range background color index.
+        index: u8,
+        /// Global palette length (0 if no global palette is set).
+        palette_len: usize,
+    },
+
+    /// Caller-supplied frame rectangle exceeds the encoder's logical screen.
+    #[error(
+        "encode frame bounds ({frame_left}, {frame_top}, {frame_width}x{frame_height}) exceed canvas size ({canvas_width}x{canvas_height})"
+    )]
+    FrameOutOfBounds {
+        /// Frame left offset.
+        frame_left: u16,
+        /// Frame top offset.
+        frame_top: u16,
+        /// Frame width.
+        frame_width: u16,
+        /// Frame height.
+        frame_height: u16,
+        /// Canvas width.
+        canvas_width: u16,
+        /// Canvas height.
+        canvas_height: u16,
     },
 
     // === LZW/Decompression Errors ===
@@ -127,17 +157,7 @@ pub enum GifError {
         message: &'static str,
     },
 
-    /// LZW minimum code size is invalid.
-    ///
-    /// **Never constructed by this crate today**, though the condition *is*
-    /// checked: the `gif` crate's `check_code_size` rejects sizes outside 1..=11
-    /// (this is CVE-2021-44648's `min_code_size = 12`) and reports it as
-    /// `DecodingError::Format`, which carries an opaque
-    /// `DecodingFormatError` — a boxed `dyn Error` with no structural variants —
-    /// so it arrives here as [`GifError::GifCrate`] and cannot be re-routed
-    /// without matching on its message text. Unlike [`GifError::MalformedLzw`],
-    /// whose payload type is a real enum, this one has no reliable
-    /// discriminator.
+    /// LZW minimum code size is invalid (outside 1..=11).
     #[error("invalid LZW minimum code size: {value}")]
     InvalidMinCodeSize {
         /// The invalid value.
@@ -309,17 +329,17 @@ pub enum GifError {
     Cancelled(enough::StopReason),
 
     // === Wrapped Errors ===
-    /// Error from underlying gif crate (malformed bitstream content).
-    #[error("gif crate error: {message}")]
-    GifCrate {
-        /// Description of the gif crate error.
+    /// Malformed GIF bitstream content.
+    #[error("GIF decode error: {message}")]
+    Decode {
+        /// Description of the bitstream error.
         message: String,
     },
 
     /// A caller-supplied decode row-sink rejected a write while decoding into it.
     ///
     /// This is an output-side failure (the sink could not accept the decoded
-    /// rows), not malformed input — distinct from [`GifError::GifCrate`].
+    /// rows), not malformed input — distinct from [`GifError::Decode`].
     #[error("decode sink write failed: {message}")]
     SinkWrite {
         /// Description of the sink error.
@@ -357,7 +377,7 @@ impl GifError {
     pub(crate) fn from_gif_decode(err: gif::DecodingError) -> Self {
         use gif::DecodingError;
         match err {
-            DecodingError::Format(msg) => GifError::GifCrate {
+            DecodingError::Format(msg) => GifError::Decode {
                 message: msg.to_string(),
             },
             #[cfg(feature = "std")]
@@ -369,37 +389,21 @@ impl GifError {
                 other => other,
             },
             DecodingError::UnexpectedEof => GifError::UnexpectedEof,
-            // An incomplete/truncated LZW stream missing its terminator — this is
-            // truncation, not corrupt bitstream *content*, so it must categorize
-            // the same way `UnexpectedEof` does (never as opaque `GifCrate`/
-            // MalformedImage, which would misattribute a short read as corrupt
-            // input instead of incomplete input).
             DecodingError::EndCodeNotFound | DecodingError::Truncated => GifError::UnexpectedEof,
-            // Real allocator failure (the `gif` crate could not internally
-            // allocate a buffer) — distinct from a *configured* memory cap below.
             DecodingError::OutOfMemory => GifError::AllocationFailed { requested: 0 },
-            // The `gif` crate's own `set_memory_limit()` cap was tripped — a
-            // configured ceiling, not a true allocation failure. Neither variant
-            // carries the byte counts, so both use `0` as the existing
-            // `AllocationFailed`/`MemoryLimitExceeded` sentinel pattern already
-            // does elsewhere in this crate.
             DecodingError::MemoryLimit => GifError::MemoryLimitExceeded {
                 current: 0,
                 limit: 0,
             },
-            // A corrupt LZW stream is the single most likely way a damaged GIF
-            // fails, and `MalformedLzw` is the variant a caller matches on for
-            // it — routing it to the opaque `GifCrate` catch-all meant that
-            // variant was never constructed and callers had to string-match.
             DecodingError::LzwError(_) => GifError::MalformedLzw {
                 message: "invalid code in LZW stream",
             },
-            DecodingError::DecoderNotFound => GifError::GifCrate {
+            DecodingError::InvalidMinCodeSize(value) => GifError::InvalidMinCodeSize { value },
+            DecodingError::DecoderNotFound => GifError::Decode {
                 message: "decoder not found".to_string(),
             },
-            // Handle future variants of non-exhaustive enum
             #[allow(unreachable_patterns)]
-            _ => GifError::GifCrate {
+            _ => GifError::Decode {
                 message: "unknown gif decoding error".to_string(),
             },
         }
@@ -410,13 +414,14 @@ impl GifError {
     pub(crate) fn from_gif_encode(err: gif::EncodingError) -> Self {
         use gif::EncodingError;
         match err {
-            EncodingError::Format(msg) => GifError::GifCrate {
+            EncodingError::Format(msg) => GifError::Decode {
                 message: msg.to_string(),
             },
             EncodingError::OutOfMemory => GifError::AllocationFailed { requested: 0 },
-            // Handle future variants of non-exhaustive enum
+            EncodingError::Cancelled(reason) => GifError::Cancelled(reason),
+            EncodingError::OutputTooLarge { size, max } => GifError::OutputTooLarge { size, max },
             #[allow(unreachable_patterns)]
-            _ => GifError::GifCrate {
+            _ => GifError::Decode {
                 message: "unknown gif encoding error".to_string(),
             },
         }
@@ -460,19 +465,19 @@ impl zencodec::errors::CategorizedError for GifError {
             | GifError::InvalidScreenDescriptor
             | GifError::InvalidFrameBounds { .. }
             | GifError::ZeroDimensionFrame { .. }
-            | GifError::MissingPalette { .. }
-            | GifError::InvalidDisposalMethod { .. }
             | GifError::MalformedLzw { .. }
             | GifError::InvalidMinCodeSize { .. }
-            | GifError::GifCrate { .. } => C::Image(Img::Malformed),
+            | GifError::Decode { .. } => C::Image(Img::Malformed),
 
-            // === Caller-invocation fault: a caller-supplied pixel buffer whose
-            // declared dimensions don't match the encoder's canvas. The bytes
-            // aren't the problem — the caller passed the wrong-shaped buffer —
-            // so this is a Request-origin fault, not an Image-origin one.
-            GifError::FrameDimensionMismatch { .. } | GifError::FrameBufferLength { .. } => {
-                C::Request(Req::Invalid(Inv::Buffer))
-            }
+            // === Caller-invocation faults ===
+            GifError::FrameDimensionMismatch { .. }
+            | GifError::FrameBufferLength { .. }
+            | GifError::PaletteIndexOutOfBounds { .. } => C::Request(Req::Invalid(Inv::Buffer)),
+
+            GifError::MissingPalette { .. }
+            | GifError::InvalidPalette { .. }
+            | GifError::InvalidBackgroundIndex { .. }
+            | GifError::FrameOutOfBounds { .. } => C::Request(Req::Invalid(Inv::Parameters)),
 
             // === Truncated input ===
             GifError::UnexpectedEof => C::Image(Img::UnexpectedEof),
@@ -654,7 +659,7 @@ mod tests {
             C::Image(Img::Malformed)
         );
         assert_eq!(
-            GifError::GifCrate {
+            GifError::Decode {
                 message: "x".into()
             }
             .category(),

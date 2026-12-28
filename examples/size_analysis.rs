@@ -1,30 +1,33 @@
 //! Analyze file size impact of different thresholds.
 
 use std::fs;
-use zengif::{EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Unstoppable, decode_gif};
+use zengif::{DecodeRequest, Encoder, EncoderConfig, FrameInput, GifDecoderConfig, Limits, Repeat};
 
 fn encode_with_threshold(orig_data: &[u8], threshold: Option<f32>) -> (usize, String) {
-    let (meta, orig_frames, _) = decode_gif(orig_data, Limits::none(), &Unstoppable).unwrap();
+    let dec_cfg = GifDecoderConfig::new();
+    let no_lim = Limits::none();
+    let decoded = DecodeRequest::new(&dec_cfg)
+        .with_limits(&no_lim)
+        .decode(orig_data)
+        .unwrap();
+    let meta = decoded.metadata().clone();
+    let orig_frames = decoded.into_frames();
     let inputs: Vec<_> = orig_frames
         .iter()
-        .map(|f| FrameInput::new(meta.width, meta.height, 10, f.pixels.clone()))
+        .map(|f| FrameInput::from_rgba(meta.width(), meta.height(), 10, f.as_rgba()).unwrap())
         .collect();
 
     let output = {
         let config = EncoderConfig::new()
-            .repeat(Repeat::Infinite)
-            .shared_palette(true)
-            .palette_error_threshold(threshold);
-        let limits = Limits::none();
-        let mut enc = EncodeRequest::new(&config, 4, 4)
-            .limits(&limits)
-            .stop(&Unstoppable)
-            .build()
-            .unwrap();
+            .with_repeat(Repeat::Infinite)
+            .with_shared_palette(true)
+            .with_palette_error_threshold(threshold)
+            .with_limits(Limits::none());
+        let mut enc = Encoder::new(meta.width(), meta.height(), config).unwrap();
         for inp in &inputs {
-            enc.add_frame(inp.clone()).unwrap();
+            enc.add_frame(inp.clone(), None).unwrap();
         }
-        enc.finish().unwrap()
+        enc.finish(None).unwrap().into_vec()
     };
 
     let label = threshold.map_or("∞".to_string(), |t| format!("{}", t as i32));

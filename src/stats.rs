@@ -4,6 +4,8 @@
 //! (canvas, pixel buffers, etc). Note: This does not include allocations
 //! made internally by the gif crate or quantizer libraries.
 
+#![allow(dead_code)]
+
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 
@@ -13,14 +15,9 @@ use crate::error::{GifError, Result};
 use crate::limits::Limits;
 use whereat::at;
 
-/// Thread-safe memory usage statistics.
-///
-/// Track allocations and deallocations to monitor memory usage
-/// during GIF processing. All operations are atomic and safe
-/// for concurrent use.
+/// Thread-safe internal memory usage statistics for `Limits::max_memory`.
 #[derive(Debug)]
-#[non_exhaustive]
-pub struct Stats {
+pub(crate) struct Stats {
     /// Current memory usage in bytes.
     current_bytes: AtomicUsize,
 
@@ -146,7 +143,7 @@ impl Stats {
     ///
     /// Returns error if limit would be exceeded, otherwise tracks the allocation.
     pub fn try_alloc(&self, bytes: usize, limits: &Limits) -> Result<()> {
-        if let Some(max_memory) = limits.max_memory {
+        if let Some(max_memory) = limits.max_memory() {
             let current = self.current() as u64;
             let new_total = current.saturating_add(bytes as u64);
             if new_total > max_memory {
@@ -159,53 +156,14 @@ impl Stats {
         self.track_alloc(bytes);
         Ok(())
     }
-
-    /// Create a snapshot of current statistics.
-    pub fn snapshot(&self) -> StatsSnapshot {
-        StatsSnapshot {
-            current_bytes: self.current(),
-            peak_bytes: self.peak(),
-            total_allocated: self.total_allocated(),
-            total_deallocated: self.total_deallocated(),
-            alloc_count: self.alloc_count(),
-            dealloc_count: self.dealloc_count(),
-        }
-    }
-}
-
-/// Immutable snapshot of statistics at a point in time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct StatsSnapshot {
-    /// Current memory usage in bytes.
-    pub current_bytes: usize,
-    /// Peak memory usage in bytes.
-    pub peak_bytes: usize,
-    /// Total bytes allocated (cumulative).
-    pub total_allocated: usize,
-    /// Total bytes deallocated (cumulative).
-    pub total_deallocated: usize,
-    /// Number of allocation operations.
-    pub alloc_count: usize,
-    /// Number of deallocation operations.
-    pub dealloc_count: usize,
-}
-
-impl core::fmt::Display for StatsSnapshot {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "current: {} bytes, peak: {} bytes, allocs: {}, deallocs: {}",
-            self.current_bytes, self.peak_bytes, self.alloc_count, self.dealloc_count
-        )
-    }
 }
 
 /// A tracked allocation that automatically updates stats on drop.
 ///
 /// Use this to wrap Vec or other heap allocations to ensure
 /// deallocation is tracked.
-pub struct TrackedAlloc<'a> {
+#[allow(dead_code)]
+pub(crate) struct TrackedAlloc<'a> {
     stats: &'a Stats,
     bytes: usize,
 }
@@ -254,7 +212,8 @@ impl Drop for TrackedAlloc<'_> {
 }
 
 /// Helper to allocate a Vec with tracking.
-pub fn tracked_vec_with_capacity<T>(
+#[allow(dead_code)]
+pub(crate) fn tracked_vec_with_capacity<T>(
     capacity: usize,
     stats: &Stats,
     limits: &Limits,
@@ -274,7 +233,8 @@ pub fn tracked_vec_with_capacity<T>(
 }
 
 /// Helper to allocate a Vec filled with a value.
-pub fn tracked_vec_filled<T: Clone>(
+#[allow(dead_code)]
+pub(crate) fn tracked_vec_filled<T: Clone>(
     len: usize,
     value: T,
     stats: &Stats,
@@ -315,7 +275,7 @@ mod tests {
     #[test]
     fn try_alloc_with_limit() {
         let stats = Stats::new();
-        let limits = Limits::default().max_memory(1000);
+        let limits = Limits::default().with_max_memory(1000);
 
         assert!(stats.try_alloc(500, &limits).is_ok());
         assert_eq!(stats.current(), 500);
@@ -353,20 +313,6 @@ mod tests {
 
         assert_eq!(bytes, 1000);
         assert_eq!(stats.current(), 1000); // Not deallocated
-    }
-
-    #[test]
-    fn snapshot() {
-        let stats = Stats::new();
-        stats.track_alloc(1000);
-        stats.track_alloc(500);
-        stats.track_dealloc(300);
-
-        let snap = stats.snapshot();
-        assert_eq!(snap.current_bytes, 1200);
-        assert_eq!(snap.peak_bytes, 1500);
-        assert_eq!(snap.alloc_count, 2);
-        assert_eq!(snap.dealloc_count, 1);
     }
 
     #[test]

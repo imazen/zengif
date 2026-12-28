@@ -23,8 +23,9 @@
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 
-use crate::Limits;
-use enough::Stop;
+use crate::{Limits, Repeat};
+use how_far::Pulse;
+use whereat::{At, at};
 
 /// Maximum block-walk iterations even when no [`Limits`] is supplied.
 ///
@@ -49,6 +50,7 @@ const PROBE_STOP_POLL_INTERVAL: u32 = 256;
 
 /// Result of probing a GIF file.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct GifProbe {
     /// Canvas width.
     pub width: u16,
@@ -87,18 +89,14 @@ pub struct GifProbe {
     /// Background color index (if global palette present).
     pub background_color_index: Option<u8>,
     /// Loop/repeat behavior from NETSCAPE extension.
-    ///
-    /// - `None` — no NETSCAPE extension found (GIF87a or single-frame GIF89a).
-    ///   Treat as play-once.
-    /// - `Some(0)` — loop forever.
-    /// - `Some(n)` — repeat `n` times after the first play (`n + 1` total).
-    pub repeat: Option<u16>,
+    pub repeat: Repeat,
     /// Suggestions for re-encoding or format conversion.
     pub suggestions: Vec<FormatSuggestion>,
 }
 
 /// Suggestions for handling this GIF.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FormatSuggestion {
     /// Static GIF — PNG would be smaller and higher quality.
     ConvertToPng,
@@ -136,8 +134,8 @@ pub enum ProbeError {
         /// The cap that was exceeded.
         max: u64,
     },
-    /// Probe was cancelled via the supplied [`enough::Stop`].
-    Cancelled,
+    /// Probe was cancelled via the supplied [`how_far::Pulse`].
+    Cancelled(enough::StopReason),
 }
 
 impl core::fmt::Display for ProbeError {
@@ -149,7 +147,7 @@ impl core::fmt::Display for ProbeError {
             Self::TooManyFrames { count, max } => {
                 write!(f, "probe frame count {count} exceeded limit {max}")
             }
-            Self::Cancelled => write!(f, "probe was cancelled"),
+            Self::Cancelled(reason) => write!(f, "probe was cancelled: {reason}"),
         }
     }
 }
@@ -158,59 +156,26 @@ impl core::fmt::Display for ProbeError {
 impl std::error::Error for ProbeError {}
 
 /// Probe a GIF file from its raw bytes with default safety caps.
-///
-/// Scans the GIF block structure to extract animation properties, palette
-/// usage, and transparency info. No LZW decompression is performed.
-///
-/// This wrapper enforces a built-in `PROBE_HARD_FRAME_CAP` (1 M frames)
-/// and an iteration ceiling proportional to `data.len()`, so it cannot be
-/// made to spend unbounded CPU on a hostile body of trivial Image Descriptors.
-/// It does not support cancellation; use [`probe_with_limits`] if you need
-/// to honour a [`Stop`] token or stricter frame caps.
-pub fn probe(data: &[u8]) -> Result<GifProbe, ProbeError> {
-    probe_with_limits(data, &Limits::none(), &enough::Unstoppable)
+pub fn probe(data: &[u8]) -> Result<GifProbe, At<ProbeError>> {
+    probe_with(data, &Limits::none(), None)
 }
 
-/// Probe a GIF file from its raw bytes, honouring `limits` and `stop`.
-///
-/// Like [`probe()`] but additionally:
-///
-/// - Rejects with [`ProbeError::TooManyFrames`] once `limits.max_frame_count`
-///   (or the built-in `PROBE_HARD_FRAME_CAP`, whichever is smaller) is hit.
-/// - Polls `stop` periodically and returns [`ProbeError::Cancelled`] if asked.
-/// - Always bounds total work at `O(data.len())` regardless of the supplied
-///   limits, so callers cannot accidentally disable the DoS protection by
-///   passing [`Limits::none()`].
-pub fn probe_with_limits(
+/// Probe a GIF file from its raw bytes, honouring `limits` and optional `pulse`.
+pub fn probe_with(
     data: &[u8],
     limits: &Limits,
-    stop: &dyn Stop,
-) -> Result<GifProbe, ProbeError> {
-    probe_with_stop_reason(data, limits, stop, &mut None)
+    pulse: Option<&dyn Pulse>,
+) -> Result<GifProbe, At<ProbeError>> {
+    probe_located_inner(data, limits, pulse).map(|(probe, _)| probe)
 }
 
-// Preserve the reason for internal codec adapters without changing ProbeError's
-// public unit variant. The public probe API retains its existing error shape.
-pub(crate) fn probe_with_stop_reason(
-    data: &[u8],
-    limits: &Limits,
-    stop: &dyn Stop,
-    stopped: &mut Option<enough::StopReason>,
-) -> Result<GifProbe, ProbeError> {
-    probe_located_with_stop_reason(data, limits, stop, stopped).map(|(probe, _)| probe)
-}
-
-/// [`probe_with_limits`], also returning the offset of the `0x21` introducer of
-/// the NETSCAPE2.0 extension whose loop count ended up in
-/// [`GifProbe::repeat`]. The structural inventory uses it to say which bytes
-/// `probe()` reads.
 #[cfg(feature = "inventory")]
 pub(crate) fn probe_located(
     data: &[u8],
     limits: &Limits,
-    stop: &dyn Stop,
-) -> Result<(GifProbe, Option<usize>), ProbeError> {
-    probe_located_with_stop_reason(data, limits, stop, &mut None)
+    pulse: Option<&dyn Pulse>,
+) -> Result<(GifProbe, Option<usize>), At<ProbeError>> {
+    probe_located_inner(data, limits, pulse)
 }
 
 /// Advance past a GIF sub-block chain (`len data... 00`) starting at `pos`.
@@ -226,24 +191,27 @@ fn skip_sub_blocks(data: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-fn probe_located_with_stop_reason(
+fn probe_located_inner(
     data: &[u8],
     limits: &Limits,
-    stop: &dyn Stop,
-    stopped: &mut Option<enough::StopReason>,
-) -> Result<(GifProbe, Option<usize>), ProbeError> {
+    pulse: Option<&dyn Pulse>,
+) -> Result<(GifProbe, Option<usize>), At<ProbeError>> {
+    let active = pulse.unwrap_or(&how_far::NoPulse);
+    active
+        .check()
+        .map_err(|reason| at!(ProbeError::Cancelled(reason)))?;
     // GIF minimum: header(6) + logical screen descriptor(7) = 13 bytes
     if data.len() < 13 {
-        return Err(ProbeError::TooShort);
+        return Err(at!(ProbeError::TooShort));
     }
 
     // Check signature
     if &data[0..3] != b"GIF" {
-        return Err(ProbeError::NotGif);
+        return Err(at!(ProbeError::NotGif));
     }
     let version: [u8; 3] = [data[3], data[4], data[5]];
     if &version != b"87a" && &version != b"89a" {
-        return Err(ProbeError::NotGif);
+        return Err(at!(ProbeError::NotGif));
     }
 
     // Logical Screen Descriptor
@@ -307,12 +275,11 @@ fn probe_located_with_stop_reason(
         }
         iters = iters.saturating_add(1);
 
-        // Cancellation poll: cheap when Unstoppable, bounded latency otherwise.
+        // Cancellation poll: cheap when NoPulse, bounded latency otherwise.
         if frame_count.is_multiple_of(PROBE_STOP_POLL_INTERVAL)
-            && let Err(reason) = stop.check()
+            && let Err(reason) = active.check()
         {
-            *stopped = Some(reason);
-            return Err(ProbeError::Cancelled);
+            return Err(at!(ProbeError::Cancelled(reason)));
         }
 
         if data[pos] != 0x21 {
@@ -400,10 +367,10 @@ fn probe_located_with_stop_reason(
                 // Frame-count enforcement happens BEFORE we record the frame so
                 // the rejection reflects the cap exactly.
                 if frame_count as u64 >= frame_cap {
-                    return Err(ProbeError::TooManyFrames {
+                    return Err(at!(ProbeError::TooManyFrames {
                         count: frame_count as u64,
                         max: frame_cap,
-                    });
+                    }));
                 }
                 frame_count += 1;
                 total_duration_cs = total_duration_cs.saturating_add(pending_gce_delay as u32);
@@ -516,6 +483,12 @@ fn probe_located_with_stop_reason(
 
     suggestions.push(FormatSuggestion::ReencodeForSize);
 
+    let repeat_enum = match repeat {
+        None => Repeat::Once,
+        Some(0) => Repeat::Infinite,
+        Some(n) => Repeat::Count(n),
+    };
+
     Ok((
         GifProbe {
             width,
@@ -530,7 +503,7 @@ fn probe_located_with_stop_reason(
             max_local_palette_size,
             has_interlacing,
             background_color_index,
-            repeat,
+            repeat: repeat_enum,
             suggestions,
         },
         repeat_at,
@@ -591,10 +564,7 @@ impl zencodec::errors::CategorizedError for ProbeError {
             // Anti-DoS frame-count cap hit while probing — a resource limit,
             // not a bytes- or request-origin fault.
             Self::TooManyFrames { .. } => C::Resource(Res::Limits(L::Frames)),
-            // No `StopReason` payload is tracked by this variant (unlike
-            // `GifError::Cancelled`), so this always reads as a plain
-            // cancellation rather than distinguishing a timeout.
-            Self::Cancelled => C::Stopped(enough::StopReason::Cancelled),
+            Self::Cancelled(reason) => C::Stopped(*reason),
         }
     }
 }
@@ -605,14 +575,17 @@ mod tests {
 
     #[test]
     fn test_probe_too_short() {
-        assert_eq!(probe(&[]).unwrap_err(), ProbeError::TooShort);
-        assert_eq!(probe(&[0; 12]).unwrap_err(), ProbeError::TooShort);
+        assert_eq!(probe(&[]).unwrap_err().error(), &ProbeError::TooShort);
+        assert_eq!(probe(&[0; 12]).unwrap_err().error(), &ProbeError::TooShort);
     }
 
     #[test]
     fn test_probe_not_gif() {
-        assert_eq!(probe(&[0; 13]).unwrap_err(), ProbeError::NotGif);
-        assert_eq!(probe(b"PNG89a0000000").unwrap_err(), ProbeError::NotGif);
+        assert_eq!(probe(&[0; 13]).unwrap_err().error(), &ProbeError::NotGif);
+        assert_eq!(
+            probe(b"PNG89a0000000").unwrap_err().error(),
+            &ProbeError::NotGif
+        );
     }
 
     /// 100 MB body packed with trivial Image Descriptors must NOT loop forever.
@@ -653,23 +626,21 @@ mod tests {
             "probe() took {elapsed:?} on 200 K-descriptor flood — likely unbounded"
         );
 
-        // 2) probe_with_limits with a tight max_frame_count rejects.
-        let strict = Limits::default().max_frame_count(1024);
-        let err = probe_with_limits(&data, &strict, &enough::Unstoppable).unwrap_err();
-        match err {
+        // 2) probe_with with a tight max_frame_count rejects.
+        let strict = Limits::default().with_max_frame_count(1024);
+        let err = probe_with(&data, &strict, None).unwrap_err();
+        match *err.error() {
             ProbeError::TooManyFrames { count, max } => {
                 assert_eq!(max, 1024);
                 assert_eq!(count, 1024);
             }
-            other => panic!("expected TooManyFrames, got {other:?}"),
+            ref other => panic!("expected TooManyFrames, got {other:?}"),
         }
     }
 
-    /// Cancellation must be honoured by probe_with_limits.
+    /// Cancellation must be honoured by probe_with.
     #[test]
-    fn test_probe_with_limits_cancellation() {
-        // Build a moderate-size flood so we can be sure we're inside the loop
-        // when the stop trips.
+    fn test_probe_with_cancellation() {
         let mut data = Vec::with_capacity(13 + 50_000 * 12);
         data.extend_from_slice(b"GIF89a");
         data.extend_from_slice(&1u16.to_le_bytes());
@@ -686,15 +657,17 @@ mod tests {
         data.push(0x3B);
 
         struct AlwaysStop;
-        impl Stop for AlwaysStop {
+        impl enough::Stop for AlwaysStop {
             fn check(&self) -> Result<(), enough::StopReason> {
                 Err(enough::StopReason::Cancelled)
             }
         }
-        // The stop-poll interval is keyed off frame_count, so frame 0 polls
-        // immediately and we get Cancelled before walking the body.
-        let err = probe_with_limits(&data, &Limits::none(), &AlwaysStop).unwrap_err();
-        assert_eq!(err, ProbeError::Cancelled);
+        let pulse = how_far::StopOnly::borrowed(&AlwaysStop);
+        let err = probe_with(&data, &Limits::none(), Some(&pulse)).unwrap_err();
+        assert_eq!(
+            err.error(),
+            &ProbeError::Cancelled(enough::StopReason::Cancelled)
+        );
     }
 
     #[test]
@@ -743,8 +716,12 @@ mod tests {
             C::Resource(Res::Limits(L::Frames))
         );
         assert_eq!(
-            ProbeError::Cancelled.category(),
+            ProbeError::Cancelled(enough::StopReason::Cancelled).category(),
             C::Stopped(enough::StopReason::Cancelled)
+        );
+        assert_eq!(
+            ProbeError::Cancelled(enough::StopReason::TimedOut).category(),
+            C::Stopped(enough::StopReason::TimedOut)
         );
     }
 
@@ -829,7 +806,7 @@ mod tests {
         after_frame.push(0x3B);
         let p = probe(&after_frame).unwrap();
         assert_eq!(p.frame_count, 2);
-        assert_eq!(p.repeat, None);
+        assert_eq!(p.repeat, Repeat::Once);
 
         // NETSCAPE2.0 after an unknown block introducer before the first image is also ignored.
         let mut after_unknown = test_gif_header_1x1();
@@ -840,7 +817,7 @@ mod tests {
         after_unknown.push(0x3B);
         let p_unk = probe(&after_unknown).unwrap();
         assert_eq!(p_unk.frame_count, 2);
-        assert_eq!(p_unk.repeat, None);
+        assert_eq!(p_unk.repeat, Repeat::Once);
 
         // NETSCAPE2.0 after another 0x21 extension before the first image IS read.
         let mut after_comment = test_gif_header_1x1();
@@ -851,7 +828,7 @@ mod tests {
         after_comment.push(0x3B);
         let p_ok = probe(&after_comment).unwrap();
         assert_eq!(p_ok.frame_count, 2);
-        assert_eq!(p_ok.repeat, Some(4));
+        assert_eq!(p_ok.repeat, Repeat::Count(4));
     }
 
     /// Issue #21: unknown block introducer consumes its sub-block chain like `gif` crate.

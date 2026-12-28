@@ -5,17 +5,13 @@
 //! This example doesn't use any wasm-bindgen or web-sys - it's just a proof that
 //! the decoder compiles and runs on wasm32-unknown-unknown.
 
-use enough::Unstoppable;
-use zengif::{Limits, decode_gif};
+use zengif::decode_gif;
 
 /// Decode a GIF and return frame count
 pub fn decode_and_count(data: &[u8]) -> Result<usize, String> {
-    let limits = Limits::default();
+    let decoded = decode_gif(data).map_err(|e| format!("{}", e))?;
 
-    let (_metadata, frames, _stats) =
-        decode_gif(data, limits, &Unstoppable).map_err(|e| format!("{}", e))?;
-
-    Ok(frames.len())
+    Ok(decoded.frames().len())
 }
 
 fn main() {
