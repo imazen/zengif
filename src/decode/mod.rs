@@ -8,34 +8,92 @@ mod slice;
 pub(crate) use slice::SliceDecoder;
 
 use alloc::vec::Vec;
-use enough::Stop;
+use how_far::Pulse;
 use whereat::at;
 
-use crate::{ComposedFrame, GifError, Limits, Metadata, Result, Stats};
+use crate::{ComposedFrame, GifDecodeOutput, GifDecoderConfig, GifError, Limits, Result};
 
-pub use incremental::{DecodeEvent, IncrementalDecoder};
+pub use incremental::{DecodeEvent, IncrementalDecoder, PushOutcome};
 #[cfg(feature = "std")]
 pub use reader::{Decoder, FrameIterator};
 
-/// Decode all composed frames from a GIF byte slice.
-pub fn decode_gif(
+/// One-shot GIF decode request bound to a [`GifDecoderConfig`].
+///
+/// Strictly one-shot: accepts an optional [`Pulse`] and consumes `self` on
+/// decode without ever storing a pulse inside a streaming decoder.
+pub struct DecodeRequest<'a> {
+    config: &'a GifDecoderConfig,
+    limits: Option<&'a Limits>,
+    pulse: Option<&'a dyn Pulse>,
+}
+
+impl<'a> DecodeRequest<'a> {
+    /// Create a decode request from a decoder config.
+    #[must_use]
+    pub const fn new(config: &'a GifDecoderConfig) -> Self {
+        Self {
+            config,
+            limits: None,
+            pulse: None,
+        }
+    }
+
+    /// Override limits for this request.
+    #[must_use]
+    pub const fn with_limits(mut self, limits: &'a Limits) -> Self {
+        self.limits = Some(limits);
+        self
+    }
+
+    /// Attach a cooperative cancellation / progress pulse for this request.
+    #[must_use]
+    pub const fn with_pulse(mut self, pulse: &'a dyn Pulse) -> Self {
+        self.pulse = Some(pulse);
+        self
+    }
+
+    /// Decode all composed frames from a GIF byte slice.
+    pub fn decode(self, data: &[u8]) -> Result<GifDecodeOutput> {
+        let limits = self
+            .limits
+            .cloned()
+            .unwrap_or_else(|| self.config.effective_limits());
+        decode_gif_internal(data, limits, self.pulse)
+    }
+}
+
+/// Tier-1 one-shot GIF decode with default server-safe limits.
+pub fn decode_gif(data: &[u8]) -> Result<GifDecodeOutput> {
+    decode_gif_internal(data, Limits::default(), None)
+}
+
+/// One-shot GIF decode with explicit config and optional pulse.
+pub fn decode_gif_with(
+    data: &[u8],
+    config: &GifDecoderConfig,
+    pulse: Option<&dyn Pulse>,
+) -> Result<GifDecodeOutput> {
+    decode_gif_internal(data, config.effective_limits(), pulse)
+}
+
+pub(crate) fn decode_gif_internal(
     mut data: &[u8],
     limits: Limits,
-    stop: &dyn Stop,
-) -> Result<(Metadata, Vec<ComposedFrame>, Stats)> {
+    pulse: Option<&dyn Pulse>,
+) -> Result<GifDecodeOutput> {
     limits.check_file_size(data.len() as u64)?;
-    let mut decoder = IncrementalDecoder::new(limits, stop);
+    let mut decoder = IncrementalDecoder::new(limits);
     let mut frames = Vec::new();
     loop {
-        let (used, event) = decoder.push(data)?;
-        data = &data[used..];
-        match event {
+        let outcome = decoder.push(data, pulse)?;
+        data = &data[outcome.consumed()..];
+        match outcome.event() {
             DecodeEvent::Header => {}
             DecodeEvent::Frame { index, delay } => {
                 push_frame(&mut frames, decoder.composed_frame(index, delay, false)?)?;
             }
             DecodeEvent::NeedInput => {
-                decoder.finish()?;
+                decoder.finish(pulse)?;
                 break;
             }
             DecodeEvent::Done => break,
@@ -57,7 +115,6 @@ fn push_frame(frames: &mut Vec<ComposedFrame>, frame: ComposedFrame) -> Result<(
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    use enough::Unstoppable;
     use std::io::Cursor;
 
     // A minimal valid GIF (1x1 red pixel)
@@ -82,15 +139,15 @@ mod tests {
 
     #[test]
     fn incremental_decoder_rejects_pushes_after_a_parse_error() {
-        let mut decoder = IncrementalDecoder::new(Limits::default(), &Unstoppable);
+        let mut decoder = IncrementalDecoder::new(Limits::default());
         let mut bad_header = MINIMAL_GIF.to_vec();
         bad_header[3..6].copy_from_slice(b"90z");
-        let error = decoder.push(&bad_header).unwrap_err();
+        let error = decoder.push(&bad_header, None).unwrap_err();
         assert!(matches!(
             error.error(),
             GifError::UnsupportedVersion { version } if version == b"90z"
         ));
-        let error = decoder.push(MINIMAL_GIF).unwrap_err();
+        let error = decoder.push(MINIMAL_GIF, None).unwrap_err();
         assert!(matches!(
             error.error(),
             GifError::InvalidDecoderState { .. }
@@ -98,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn reader_retries_interrupted_input_and_can_return_its_stats() {
+    fn reader_retries_interrupted_input_and_tracks_internal_peak() {
         struct InterruptOnce {
             interrupted: bool,
             data: &'static [u8],
@@ -118,54 +175,44 @@ mod tests {
             interrupted: false,
             data: MINIMAL_GIF,
         };
-        let mut decoder =
-            Decoder::with_owned_stop(reader, Limits::default(), std::sync::Arc::new(Unstoppable))
-                .unwrap();
+        let mut decoder = Decoder::new(reader, Limits::default(), None).unwrap();
         assert_eq!(decoder.frame_index(), 0);
-        let frames = decoder.decode_all().unwrap();
+        let frames = decoder.decode_all(None).unwrap();
         assert_eq!(decoder.frame_index(), 1);
         assert_eq!(decoder.repeat(), crate::Repeat::Once);
-        assert_eq!(frames[0].pixels, [crate::Rgba::rgb(255, 0, 0)]);
-        assert!(decoder.into_stats().peak() >= 4);
+        assert_eq!(frames[0].as_rgba(), [crate::Rgba::rgb(255, 0, 0)]);
+        assert!(decoder.stats().peak() >= 4);
     }
 
     #[test]
     fn decode_minimal_gif() {
         let limits = Limits::default();
-
         let cursor = Cursor::new(MINIMAL_GIF);
-        let mut decoder = Decoder::new(cursor, limits, &Unstoppable).unwrap();
+        let mut decoder = Decoder::new(cursor, limits, None).unwrap();
 
         assert_eq!(decoder.width(), 1);
         assert_eq!(decoder.height(), 1);
 
-        let frame = decoder.next_frame().unwrap().unwrap();
-        assert_eq!(frame.width, 1);
-        assert_eq!(frame.height, 1);
-        assert_eq!(frame.pixels.len(), 1);
+        let frame = decoder.next_frame(None).unwrap().unwrap();
+        assert_eq!(frame.width(), 1);
+        assert_eq!(frame.height(), 1);
+        assert_eq!(frame.as_rgba().len(), 1);
 
-        // Should be no more frames
-        assert!(decoder.next_frame().unwrap().is_none());
+        assert!(decoder.next_frame(None).unwrap().is_none());
         assert!(decoder.is_finished());
     }
 
     #[test]
     fn decode_with_limits() {
-        let limits = Limits::default().max_dimensions(0, 0); // No images allowed
-
+        let limits = Limits::default().with_max_dimensions(0, 0);
         let cursor = Cursor::new(MINIMAL_GIF);
-        let result = Decoder::new(cursor, limits, &Unstoppable);
-
-        assert!(result.is_err());
+        assert!(Decoder::new(cursor, limits, None).is_err());
     }
 
     #[test]
     fn frame_iterator() {
-        let limits = Limits::default();
-
         let cursor = Cursor::new(MINIMAL_GIF);
-        let decoder = Decoder::new(cursor, limits, &Unstoppable).unwrap();
-
+        let decoder = Decoder::new(cursor, Limits::default(), None).unwrap();
         let frames: Vec<_> = decoder.frames().collect();
         assert_eq!(frames.len(), 1);
         assert!(frames[0].is_ok());
@@ -173,8 +220,8 @@ mod tests {
 
     #[test]
     fn frame_iterator_ends_after_terminal_error() {
-        let limits = Limits::default().max_decompression_ratio(0.01);
-        let decoder = Decoder::new(Cursor::new(MINIMAL_GIF), limits, &Unstoppable).unwrap();
+        let limits = Limits::default().with_max_decompression_ratio(0.01);
+        let decoder = Decoder::new(Cursor::new(MINIMAL_GIF), limits, None).unwrap();
         let mut frames = decoder.frames();
         assert!(matches!(
             frames.next().unwrap().unwrap_err().error(),
@@ -185,27 +232,18 @@ mod tests {
 
     #[test]
     fn decode_all() {
-        let limits = Limits::default();
-
-        let (metadata, frames, _stats) = decode_gif(MINIMAL_GIF, limits, &Unstoppable).unwrap();
-
-        assert_eq!(metadata.width, 1);
-        assert_eq!(metadata.height, 1);
-        assert_eq!(frames.len(), 1);
+        let output = decode_gif(MINIMAL_GIF).unwrap();
+        assert_eq!(output.metadata().width(), 1);
+        assert_eq!(output.metadata().height(), 1);
+        assert_eq!(output.frames().len(), 1);
     }
 
     #[test]
     fn decompression_ratio_check() {
-        // Set a very low decompression ratio limit (0.1x means compressed must be
-        // larger than decompressed, which is impossible for real GIFs)
-        let limits = Limits::default().max_decompression_ratio(0.01);
-
+        let limits = Limits::default().with_max_decompression_ratio(0.01);
         let cursor = Cursor::new(MINIMAL_GIF);
-        let mut decoder = Decoder::new(cursor, limits, &Unstoppable).unwrap();
-
-        // Should fail due to decompression ratio exceeded
-        let result = decoder.next_frame();
-        assert!(result.is_err());
+        let mut decoder = Decoder::new(cursor, limits, None).unwrap();
+        let result = decoder.next_frame(None);
         assert!(matches!(
             result.unwrap_err().error(),
             GifError::DecompressionRatioExceeded { .. }
@@ -214,63 +252,172 @@ mod tests {
 
     #[test]
     fn decompression_ratio_ok() {
-        // Normal ratio limit (1000x) should pass for typical GIFs
-        let limits = Limits::default().max_decompression_ratio(1000.0);
-
+        let limits = Limits::default().with_max_decompression_ratio(1000.0);
         let cursor = Cursor::new(MINIMAL_GIF);
-        let mut decoder = Decoder::new(cursor, limits, &Unstoppable).unwrap();
-
-        // Should succeed
-        let frame = decoder.next_frame().unwrap();
-        assert!(frame.is_some());
+        let mut decoder = Decoder::new(cursor, limits, None).unwrap();
+        assert!(decoder.next_frame(None).unwrap().is_some());
     }
 
     #[test]
-    fn pixel_aspect_ratio_zero() {
-        // MINIMAL_GIF has pixel aspect ratio byte = 0 → square pixels
-        let limits = Limits::default();
-        let cursor = Cursor::new(MINIMAL_GIF);
-        let decoder = Decoder::new(cursor, limits, &Unstoppable).unwrap();
-        assert_eq!(decoder.metadata().pixel_aspect_ratio, None);
+    fn pixel_aspect_ratio_variants() {
+        let decoder = Decoder::new(Cursor::new(MINIMAL_GIF), Limits::default(), None).unwrap();
+        assert_eq!(decoder.metadata().pixel_aspect_ratio(), None);
+        assert_eq!(decoder.metadata().pixel_aspect_ratio_raw(), 0);
+
+        for (byte, expected) in [(49u8, 1.0f32), (113, 2.0), (1, 0.25)] {
+            let mut gif_data = MINIMAL_GIF.to_vec();
+            gif_data[12] = byte;
+            let decoder = Decoder::new(Cursor::new(&gif_data), Limits::default(), None).unwrap();
+            let par = decoder.metadata().pixel_aspect_ratio().unwrap();
+            assert!((par - expected).abs() < f32::EPSILON);
+            assert_eq!(decoder.metadata().pixel_aspect_ratio_raw(), byte);
+        }
     }
 
     #[test]
-    fn pixel_aspect_ratio_nonzero() {
-        // Construct a GIF with pixel aspect ratio byte = 49
-        // Expected ratio: (49 + 15) / 64 = 64 / 64 = 1.0
-        let mut gif_data = MINIMAL_GIF.to_vec();
-        gif_data[12] = 49; // pixel aspect ratio byte
-        let limits = Limits::default();
-        let cursor = Cursor::new(&gif_data);
-        let decoder = Decoder::new(cursor, limits, &Unstoppable).unwrap();
-        let par = decoder.metadata().pixel_aspect_ratio.unwrap();
-        assert!((par - 1.0).abs() < f32::EPSILON, "expected 1.0, got {par}");
+    fn raw_only_incremental_decoder_skips_screen_and_returns_raw_frame() {
+        let mut dec = IncrementalDecoder::new_raw(Limits::default());
+        let mut data = MINIMAL_GIF;
+        let mut got_raw = false;
+        loop {
+            let outcome = dec.push(data, None).unwrap();
+            data = &data[outcome.consumed()..];
+            match outcome.event() {
+                DecodeEvent::Frame { index, delay } => {
+                    assert_eq!(index, 0);
+                    assert_eq!(delay, 0);
+                    assert!(
+                        dec.frame().is_none(),
+                        "raw mode does not allocate RGBA canvas"
+                    );
+                    let raw = dec.raw_frame().expect("raw frame available");
+                    assert_eq!((raw.width(), raw.height()), (1, 1));
+                    assert_eq!(raw.indices(), &[0]);
+                    got_raw = true;
+                }
+                DecodeEvent::Done => break,
+                DecodeEvent::NeedInput => {
+                    dec.finish(None).unwrap();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(got_raw);
     }
 
+    /// Preserves the exact internal `Stats` peak assertion moved from `tests/overhanging_frames.rs`
+    /// when `Stats` became `pub(crate)` (no assertions weakened).
     #[test]
-    fn pixel_aspect_ratio_wide() {
-        // Byte = 113 → ratio = (113 + 15) / 64 = 128 / 64 = 2.0
-        let mut gif_data = MINIMAL_GIF.to_vec();
-        gif_data[12] = 113;
-        let limits = Limits::default();
-        let cursor = Cursor::new(&gif_data);
-        let decoder = Decoder::new(cursor, limits, &Unstoppable).unwrap();
-        let par = decoder.metadata().pixel_aspect_ratio.unwrap();
-        assert!((par - 2.0).abs() < f32::EPSILON, "expected 2.0, got {par}");
+    fn strict_overhanging_frame_does_not_inflate_internal_stats_peak() {
+        // 4x4 canvas, frame 0 is 4x4, frame 1 overhangs (3,3,64x64)
+        let mut data = Vec::new();
+        data.extend_from_slice(b"GIF89a");
+        data.extend_from_slice(&4u16.to_le_bytes());
+        data.extend_from_slice(&4u16.to_le_bytes());
+        data.extend_from_slice(&[0x80, 0x00, 0x00]); // 2-entry GCT
+        data.extend_from_slice(&[255, 0, 0, 0, 255, 0]);
+        // Frame 0: 4x4 all zeros
+        let mut enc = crate::RawEncoder::new(
+            crate::RawEncoderConfig::new(4, 4)
+                .unwrap()
+                .with_global_palette(crate::Palette::new(vec![[255, 0, 0], [0, 255, 0]]).unwrap())
+                .with_repeat(crate::Repeat::Once),
+        )
+        .unwrap();
+        enc.add_frame(
+            crate::RawFrameRef::new(4, 4, &[0u8; 16])
+                .unwrap()
+                .with_delay(7),
+            None,
+        )
+        .unwrap();
+        let mut base = enc.finish(None).unwrap().into_vec();
+        base.pop(); // strip trailer
+        // Append overhanging frame descriptor (left=3, top=3, 64x64)
+        base.push(0x2C);
+        base.extend_from_slice(&3u16.to_le_bytes());
+        base.extend_from_slice(&3u16.to_le_bytes());
+        base.extend_from_slice(&64u16.to_le_bytes());
+        base.extend_from_slice(&64u16.to_le_bytes());
+        base.push(0x00);
+        base.push(0x02);
+        base.push(0x00);
+        base.push(0x3B);
+
+        let limits = Limits::default().with_frame_bounds(crate::FrameBounds::Strict);
+        let mut dec = IncrementalDecoder::new(limits);
+        let o1 = dec.push(&base, None).unwrap();
+        assert_eq!(o1.event(), DecodeEvent::Header);
+        let rest = &base[o1.consumed()..];
+        let o2 = dec.push(rest, None).unwrap();
+        assert_eq!(o2.event(), DecodeEvent::Frame { index: 0, delay: 7 });
+        let rest = &rest[o2.consumed()..];
+        let err = dec.push(rest, None).unwrap_err();
+        assert!(matches!(err.error(), GifError::InvalidFrameBounds { .. }));
+        // Exact peak: 4*4*4 (64B canvas) + 4*4 (16B pixel_buffer) = 80 bytes
+        assert_eq!(dec.stats().peak(), 80);
     }
 
+    /// Preserves the exact internal `Stats` current/peak assertions moved from `tests/frame_iteration.rs`
+    /// when `Stats` became `pub(crate)` (no assertions weakened).
     #[test]
-    fn pixel_aspect_ratio_narrow() {
-        // Byte = 1 → ratio = (1 + 15) / 64 = 16 / 64 = 0.25
-        let mut gif_data = MINIMAL_GIF.to_vec();
-        gif_data[12] = 1;
-        let limits = Limits::default();
-        let cursor = Cursor::new(&gif_data);
-        let decoder = Decoder::new(cursor, limits, &Unstoppable).unwrap();
-        let par = decoder.metadata().pixel_aspect_ratio.unwrap();
-        assert!(
-            (par - 0.25).abs() < f32::EPSILON,
-            "expected 0.25, got {par}"
-        );
+    fn dropped_composed_frames_are_untracked_and_peak_reflects_canvas_plus_frame() {
+        // Build a 3-frame 16x16 GIF via RawEncoder
+        let pal = crate::Palette::new(vec![[255, 0, 0], [0, 255, 0], [0, 0, 255]]).unwrap();
+        let mut enc = crate::RawEncoder::new(
+            crate::RawEncoderConfig::new(16, 16)
+                .unwrap()
+                .with_global_palette(pal),
+        )
+        .unwrap();
+        for idx in 0..3u8 {
+            let buf = vec![idx; 256];
+            enc.add_frame(
+                crate::RawFrameRef::new(16, 16, &buf)
+                    .unwrap()
+                    .with_delay(5)
+                    .with_disposal(crate::DisposalMethod::Keep),
+                None,
+            )
+            .unwrap();
+        }
+        let data = enc.finish(None).unwrap().into_vec();
+
+        let mut copying = Decoder::new(Cursor::new(&data[..]), Limits::none(), None).unwrap();
+        let mut after_first = None;
+        while let Some(frame) = copying.next_frame(None).unwrap() {
+            let current = copying.stats().current();
+            if after_first.is_none() {
+                after_first = Some(current);
+            }
+            drop(frame);
+            assert!(copying.stats().current() <= after_first.unwrap());
+        }
+        let copying_peak = copying.stats().peak();
+
+        let mut in_place = Decoder::new(Cursor::new(&data[..]), Limits::none(), None).unwrap();
+        while in_place.with_next_frame(None, |_| ()).unwrap().is_some() {}
+        let in_place_peak = in_place.stats().peak();
+        assert!(copying_peak > in_place_peak);
+
+        // Tight budget = in_place_peak: in-place succeeds, copying refuses with MemoryLimitExceeded
+        let cap = in_place_peak as u64;
+        let mut ok = Decoder::new(
+            Cursor::new(&data[..]),
+            Limits::none().with_max_memory(cap),
+            None,
+        )
+        .unwrap();
+        while ok.with_next_frame(None, |_| ()).unwrap().is_some() {}
+
+        let mut tight = Decoder::new(
+            Cursor::new(&data[..]),
+            Limits::none().with_max_memory(cap),
+            None,
+        )
+        .unwrap();
+        let err = tight.next_frame(None).unwrap_err();
+        assert!(matches!(err.error(), GifError::MemoryLimitExceeded { .. }));
     }
 }

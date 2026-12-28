@@ -19,12 +19,13 @@
 use std::io::{self, Write};
 use std::time::Instant;
 
-use enough::Unstoppable;
-#[cfg(any(feature = "imagequant", feature = "quantizr", feature = "color_quant",))]
-use zengif::EncoderConfig;
 #[cfg(any(feature = "imagequant", feature = "quantizr"))]
-use zengif::heuristics::{QuantizerType, estimate_encode};
+use zengif::QuantizerBackend;
+#[cfg(any(feature = "imagequant", feature = "quantizr"))]
+use zengif::heuristics::estimate_encode;
 use zengif::{Decoder, FrameInput, Limits, Rgba, heuristics::estimate_decode};
+#[cfg(any(feature = "imagequant", feature = "quantizr", feature = "color_quant",))]
+use zengif::{EncodeRequest, EncoderConfig};
 
 #[cfg(feature = "color_quant")]
 use zengif::ColorQuantQuantizer;
@@ -232,25 +233,22 @@ fn profile_decode(
 
     // First, encode a GIF to decode
     #[allow(unused_variables)]
-    let frames: Vec<FrameInput> = (0..frame_count)
-        .map(|i| {
-            let px = content.generate(width, height, i);
-            FrameInput::new(width as u16, height as u16, 10, px)
-        })
+    let raw_frames: Vec<Vec<Rgba>> = (0..frame_count)
+        .map(|i| content.generate(width, height, i))
+        .collect();
+    #[allow(unused_variables)]
+    let frames: Vec<FrameInput<'_>> = raw_frames
+        .iter()
+        .map(|px| FrameInput::from_rgba(width as u16, height as u16, 10, px).unwrap())
         .collect();
 
     #[cfg(any(feature = "imagequant", feature = "quantizr", feature = "color_quant",))]
     let gif_data = {
         let config = EncoderConfig::new();
-        zengif::encode_gif(
-            frames,
-            width.try_into().unwrap(),
-            height.try_into().unwrap(),
-            config,
-            Limits::default(),
-            &Unstoppable,
-        )
-        .unwrap()
+        EncodeRequest::new(&config)
+            .encode_frames(&frames)
+            .unwrap()
+            .into_vec()
     };
 
     #[cfg(not(any(feature = "imagequant", feature = "quantizr", feature = "color_quant",)))]
@@ -275,11 +273,11 @@ fn profile_decode(
     let start = Instant::now();
 
     let cursor = std::io::Cursor::new(&gif_data);
-    let mut decoder = Decoder::new(cursor, Limits::default(), &Unstoppable).unwrap();
-    let decoded_frames = decoder.decode_all().unwrap();
+    let mut decoder = Decoder::new(cursor, Limits::default(), None).unwrap();
+    let decoded_frames = decoder.decode_all(None).unwrap();
 
     let elapsed = start.elapsed();
-    let output_bytes: usize = decoded_frames.iter().map(|f| f.pixels.len() * 4).sum();
+    let output_bytes: usize = decoded_frames.iter().map(|f| f.as_rgba().len() * 4).sum();
 
     ProfileResult {
         operation: "decode".into(),
@@ -288,8 +286,8 @@ fn profile_decode(
         frames: frame_count,
         quantizer: "n/a",
         time_us: elapsed.as_micros() as u64,
-        peak_memory: decoder.stats().peak(),
-        alloc_count: decoder.stats().alloc_count(),
+        peak_memory: 0,
+        alloc_count: 0,
         output_bytes,
         pixels,
     }
@@ -300,7 +298,7 @@ fn profile_decode(
 // =============================================================================
 
 #[cfg(any(feature = "imagequant", feature = "quantizr", feature = "color_quant",))]
-fn profile_encode_with_quantizer<Q: zengif::QuantizerTrait>(
+fn profile_encode_with_quantizer<Q: zengif::Quantizer>(
     content: ContentType,
     width: u32,
     height: u32,
@@ -310,28 +308,24 @@ fn profile_encode_with_quantizer<Q: zengif::QuantizerTrait>(
 ) -> ProfileResult {
     let pixels = (width as u64) * (height as u64) * (frame_count as u64);
 
-    let frames: Vec<FrameInput> = (0..frame_count)
-        .map(|i| {
-            let px = content.generate(width, height, i);
-            FrameInput::new(width as u16, height as u16, 10, px)
-        })
+    let raw_frames: Vec<Vec<Rgba>> = (0..frame_count)
+        .map(|i| content.generate(width, height, i))
+        .collect();
+    let frames: Vec<FrameInput<'_>> = raw_frames
+        .iter()
+        .map(|px| FrameInput::from_rgba(width as u16, height as u16, 10, px).unwrap())
         .collect();
 
-    let config = EncoderConfig::new().dithering(0.5);
+    let config = EncoderConfig::new().with_dithering(0.5);
 
     // Profile encode
     let start = Instant::now();
 
-    let output = zengif::encode_gif_with_quantizer(
-        frames,
-        width.try_into().unwrap(),
-        height.try_into().unwrap(),
-        config,
-        Limits::default(),
-        &Unstoppable,
-        quantizer,
-    )
-    .unwrap();
+    let output = EncodeRequest::new(&config)
+        .with_quantizer(&quantizer)
+        .encode_frames(&frames)
+        .unwrap()
+        .into_vec();
 
     let elapsed = start.elapsed();
 
@@ -492,7 +486,7 @@ fn main() {
         .collect();
 
     if !measured_decode.is_empty() {
-        let dec_est = estimate_decode(test_size.0, test_size.1, test_frames);
+        let dec_est = estimate_decode(test_size.0, test_size.1, test_frames).unwrap();
 
         println!("\nDecode Estimates vs Measured:");
         println!(
@@ -529,8 +523,9 @@ fn main() {
                 test_size.0,
                 test_size.1,
                 test_frames,
-                QuantizerType::Imagequant,
-            );
+                Some(QuantizerBackend::Imagequant),
+            )
+            .unwrap();
 
             println!("\nEncode (imagequant) Estimates vs Measured:");
             println!(
@@ -568,8 +563,9 @@ fn main() {
                 test_size.0,
                 test_size.1,
                 test_frames,
-                QuantizerType::Quantizr,
-            );
+                Some(QuantizerBackend::Quantizr),
+            )
+            .unwrap();
 
             println!("\nEncode (quantizr) Estimates vs Measured:");
             println!(

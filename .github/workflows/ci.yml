@@ -86,8 +86,8 @@ jobs:
       - name: Test (quantizr)
         run: cargo test --features quantizr
 
-      - name: Test (quantette)
-        run: cargo test --features quantette
+      - name: Test (__quantette)
+        run: cargo test --features __quantette
 
       - name: Test (imagequant)
         run: cargo test --features imagequant

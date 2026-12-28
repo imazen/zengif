@@ -267,7 +267,7 @@ mod zenquant {
     };
     use zencodec::estimate::ComputeEnvironment;
     use zencodec::{CodecSet, ImageFormat, UnsupportedOperation, find_cause};
-    use zengif::{QuantizerBackend, Rgba};
+    use zengif::QuantizerBackend;
     use zenpixels::{PixelView, formats};
 
     const W: u32 = 128;
@@ -354,27 +354,27 @@ mod zenquant {
         assert!(
             !config
                 .clone()
-                .with_quality(39.0)
+                .with_quality(39)
                 .supported_efforts()
                 .is_supported()
         );
         assert!(
             !config
                 .clone()
-                .with_global_palette(vec![Rgba::BLACK])
+                .with_global_palette(zengif::Palette::new(vec![[0, 0, 0]]).unwrap())
                 .supported_efforts()
                 .is_supported()
         );
-        #[cfg(feature = "quantette")]
+        #[cfg(feature = "__quantette")]
         assert!(
             !config
                 .clone()
-                .with_quantizer(zengif::Quantizer::quantette())
+                .with_quantizer(QuantizerBackend::Quantette)
                 .supported_efforts()
                 .is_supported()
         );
 
-        let template = config.clone().with_quality(30.0);
+        let template = config.clone().with_quality(30);
         let params = EncodeParams::new()
             .with_fidelity(Fidelity::codec_quality(80.0))
             .with_effort(Effort::BALANCED);
@@ -389,7 +389,7 @@ mod zenquant {
                 .is_err()
         );
         let err = fixed
-            .with_quality(30.0)
+            .with_quality(30)
             .job()
             .encoder()
             .unwrap()
@@ -534,11 +534,11 @@ mod zenquant {
             let mut gif = gif::DecodeOptions::new()
                 .read_info(expected.as_slice())
                 .unwrap();
-            // The writer emits a two-entry placeholder when only a local
-            // palette is supplied. Shared mode puts the real table here.
+            // Shared mode puts the real table in the GCT; non-shared omits the
+            // GCT and writes a per-frame local color table.
             assert_eq!(
-                gif.global_palette().unwrap().len(),
-                if shared { 16 * 3 } else { 2 * 3 }
+                gif.global_palette().map(<[u8]>::len),
+                shared.then_some(16 * 3)
             );
             let frame = gif.read_next_frame().unwrap().unwrap();
             assert_eq!(
@@ -550,7 +550,7 @@ mod zenquant {
         }
     }
 
-    #[cfg(feature = "quantette")]
+    #[cfg(feature = "__quantette")]
     #[test]
     fn policy_resolves_effort_against_a_quantizer_pin() {
         let config = GifEncoderConfig::new();
@@ -630,10 +630,10 @@ mod zenquant {
             assert!(!default.collapses_with(&resolve(&EncodeParams::new().with_custom(custom))));
         }
         for other in [
-            config.clone().with_repeat(zengif::Repeat::Infinite),
-            config
-                .clone()
-                .with_global_palette(vec![Rgba::BLACK, Rgba::WHITE]),
+            config.clone().with_repeat(zengif::Repeat::Once),
+            config.clone().with_global_palette(
+                zengif::Palette::new(vec![[0, 0, 0], [255, 255, 255]]).unwrap(),
+            ),
             config.clone().with_max_buffer_frames(1),
             config.clone().with_max_buffer_bytes(1),
             config.clone().with_palette_error_threshold(None),
@@ -840,17 +840,9 @@ mod zenquant {
                     (W as u16, H as u16)
                 }
             );
-            let (_, decoded, _) = zengif::decode_gif(
-                output.data(),
-                zengif::Limits::default(),
-                &zengif::Unstoppable,
-            )
-            .unwrap();
+            let decoded = zengif::decode_gif(output.data()).unwrap().into_frames();
             for (frame, source) in decoded.iter().zip(&frames) {
-                assert_eq!(
-                    bytemuck::cast_slice::<_, u8>(&frame.pixels),
-                    source.as_slice()
-                );
+                assert_eq!(frame.as_bytes(), source.as_slice());
             }
             results.push(point);
         }

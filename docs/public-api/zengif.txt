@@ -6,35 +6,32 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zengif.txt 576 lines (supported surface) | zengif.features.txt 40 added (features: color_quant,imagequant,imgref,imgref-interop,inventory,quantette,quantizr,rgb-interop,std,zenquant) | zengif.internal.txt 34 lines (22 hidden + 22 excluded-feature)
+# files: zengif.txt 642 lines (supported surface) | zengif.features.txt 17 added (features: color_quant,imagequant,imgref,imgref-interop,inventory,quantizr,rgb-interop,std,zenquant) | zengif.internal.txt 52 lines (44 hidden + 20 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        53
-#   pub consts/statics                          7
-#   free functions                             19
-#   inherent methods                          189
-#   struct fields                             166
-#   enum variants                              70
-#   re-exports                                  2
-#   trait roster entries (type × trait)       243
-#   auto-trait-complete types                  37
-#   auto-trait exceptions                      12
+#   pub types (struct/enum/trait/alias)        61
+#   pub consts/statics                        152
+#   free functions                             17
+#   inherent methods                          165
+#   struct fields                             110
+#   enum variants                              64
+#   trait roster entries (type × trait)       161
+#   auto-trait-complete types                  36
+#   auto-trait exceptions                      18
 #
 # per-module pub lines:
-#   (root)                          411
+#   (root)                          479
 #   detect                           35
-#   heuristics                       30
+#   heuristics                       25
 #   sweep                            34
 
-## items (510 lines)
+## items (573 lines)
 
 pub mod zengif
-pub use Stop
-pub use Unstoppable
 pub mod detect
-pub enum detect::FormatSuggestion
+#[non_exhaustive] pub enum detect::FormatSuggestion
 pub detect::FormatSuggestion::ConvertToApng
 pub detect::FormatSuggestion::ConvertToPng
 pub detect::FormatSuggestion::ConvertToWebPAnim
@@ -43,14 +40,14 @@ pub detect::FormatSuggestion::ReducePalette
 pub detect::FormatSuggestion::ReencodeForSize
 pub detect::FormatSuggestion::UseSharedPalette
 #[non_exhaustive] pub enum detect::ProbeError
-pub detect::ProbeError::Cancelled
+pub detect::ProbeError::Cancelled(enough::reason::StopReason)
 pub detect::ProbeError::NotGif
 pub detect::ProbeError::TooManyFrames
 pub detect::ProbeError::TooManyFrames::count: u64
 pub detect::ProbeError::TooManyFrames::max: u64
 pub detect::ProbeError::TooShort
 pub detect::ProbeError::Truncated
-pub struct detect::GifProbe
+#[non_exhaustive] pub struct detect::GifProbe
 pub detect::GifProbe::background_color_index: core::option::Option<u8>
 pub detect::GifProbe::frame_count: u32
 pub detect::GifProbe::global_palette_size: u16
@@ -60,21 +57,16 @@ pub detect::GifProbe::has_transparency: bool
 pub detect::GifProbe::height: u16
 pub detect::GifProbe::is_animated: bool
 pub detect::GifProbe::max_local_palette_size: u16
-pub detect::GifProbe::repeat: core::option::Option<u16>
+pub detect::GifProbe::repeat: Repeat
 pub detect::GifProbe::suggestions: alloc::vec::Vec<detect::FormatSuggestion>
 pub detect::GifProbe::total_duration_cs: u32
 pub detect::GifProbe::version: [u8; 3]
 pub detect::GifProbe::width: u16
 pub fn detect::GifProbe::duration_secs(&self) -> f32
 pub fn detect::GifProbe::fps(&self) -> f32
-pub fn detect::probe(&[u8]) -> core::result::Result<detect::GifProbe, detect::ProbeError>
-pub fn detect::probe_with_limits(&[u8], &Limits, &dyn enough::Stop) -> core::result::Result<detect::GifProbe, detect::ProbeError>
+pub fn detect::probe(&[u8]) -> core::result::Result<detect::GifProbe, whereat::at::At<detect::ProbeError>>
+pub fn detect::probe_with(&[u8], &Limits, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<detect::GifProbe, whereat::at::At<detect::ProbeError>>
 pub mod heuristics
-#[non_exhaustive] pub enum heuristics::QuantizerType
-pub heuristics::QuantizerType::ColorQuant
-pub heuristics::QuantizerType::Imagequant
-pub heuristics::QuantizerType::None
-pub heuristics::QuantizerType::Quantizr
 #[non_exhaustive] pub struct heuristics::DecodeEstimate
 pub heuristics::DecodeEstimate::allocations: u32
 pub heuristics::DecodeEstimate::canvas_bytes: u64
@@ -95,11 +87,11 @@ pub heuristics::EncodeEstimate::peak_memory_bytes_min: u64
 pub heuristics::EncodeEstimate::time_ms: f32
 pub heuristics::EncodeEstimate::time_ms_max: f32
 pub heuristics::EncodeEstimate::time_ms_min: f32
-pub fn heuristics::estimate_decode(u32, u32, u32) -> heuristics::DecodeEstimate
-pub fn heuristics::estimate_decode_streaming(u32, u32) -> heuristics::DecodeEstimate
-pub fn heuristics::estimate_encode(u32, u32, u32, heuristics::QuantizerType) -> heuristics::EncodeEstimate
-pub fn heuristics::estimate_encode_shared_palette(u32, u32, u32, heuristics::QuantizerType) -> heuristics::EncodeEstimate
-pub fn heuristics::estimate_encode_streaming(u32, u32, heuristics::QuantizerType) -> heuristics::EncodeEstimate
+pub fn heuristics::estimate_decode(u32, u32, u32) -> core::option::Option<heuristics::DecodeEstimate>
+pub fn heuristics::estimate_decode_streaming(u32, u32) -> core::option::Option<heuristics::DecodeEstimate>
+pub fn heuristics::estimate_encode(u32, u32, u32, core::option::Option<QuantizerBackend>) -> core::option::Option<heuristics::EncodeEstimate>
+pub fn heuristics::estimate_encode_shared_palette(u32, u32, u32, core::option::Option<QuantizerBackend>) -> core::option::Option<heuristics::EncodeEstimate>
+pub fn heuristics::estimate_encode_streaming(u32, u32, core::option::Option<QuantizerBackend>) -> core::option::Option<heuristics::EncodeEstimate>
 pub mod sweep
 pub enum sweep::QualityGrid
 pub sweep::QualityGrid::Explicit(alloc::vec::Vec<u8>)
@@ -126,12 +118,12 @@ pub struct sweep::SweepVariant
 pub sweep::SweepVariant::backend: QuantizerBackend
 pub sweep::SweepVariant::dithering: f32
 pub sweep::SweepVariant::quality: u8
-pub fn sweep::SweepVariant::build(&self) -> EncoderConfig
+pub fn sweep::SweepVariant::build(&self) -> GifEncoderConfig
 pub fn sweep::SweepVariant::dithering_applies(QuantizerBackend) -> bool
-pub fn sweep::SweepVariant::resolve(&self, &zencodec::traits::encoding::EncodeParams, &zencodec::estimate::ImageCharacteristics) -> core::result::Result<EncoderConfig, zencodec::operating_point::EncodeParamsError>
+pub fn sweep::SweepVariant::resolve(&self, &zencodec::traits::encoding::EncodeParams, &zencodec::estimate::ImageCharacteristics) -> core::result::Result<GifEncoderConfig, zencodec::operating_point::EncodeParamsError>
 pub fn sweep::compiled_backends() -> alloc::vec::Vec<QuantizerBackend>
 pub fn sweep::compute_tier(&sweep::SweepVariant) -> u8
-pub fn sweep::fingerprint(impl core::convert::Into<EncoderConfig>) -> u64
+pub fn sweep::fingerprint(impl core::convert::Into<GifEncoderConfig>) -> u64
 pub fn sweep::plan(&sweep::SweepAxes, &sweep::QualityGrid) -> sweep::SweepPlan
 pub fn sweep::plan_constrained(&sweep::SweepAxes, &sweep::QualityGrid, core::option::Option<u8>, core::option::Option<u8>) -> sweep::SweepPlan
 pub fn sweep::variant_from_cell_id(&str) -> core::result::Result<sweep::SweepVariant, alloc::string::String>
@@ -142,13 +134,13 @@ pub DecodeEvent::Frame::delay: u16
 pub DecodeEvent::Frame::index: usize
 pub DecodeEvent::Header
 pub DecodeEvent::NeedInput
-#[non_exhaustive] #[repr(u8)] pub enum DisposalMethod
+#[repr(u8)] pub enum DisposalMethod
 pub DisposalMethod::Background = 2
 pub DisposalMethod::Keep = 1
 pub DisposalMethod::Previous = 3
 pub DisposalMethod::Unspecified = 0
-pub fn DisposalMethod::from_raw(u8) -> Self
-pub fn DisposalMethod::to_raw(self) -> u8
+pub const fn DisposalMethod::from_raw(u8) -> Self
+pub const fn DisposalMethod::to_raw(self) -> u8
 #[non_exhaustive] pub enum FrameBounds
 pub FrameBounds::Clip
 pub FrameBounds::Strict
@@ -159,6 +151,8 @@ pub GifError::AnimationTooLong
 pub GifError::AnimationTooLong::duration_ms: u64
 pub GifError::AnimationTooLong::max_ms: u64
 pub GifError::Cancelled(enough::reason::StopReason)
+pub GifError::Decode
+pub GifError::Decode::message: alloc::string::String
 pub GifError::DecompressionRatioExceeded
 pub GifError::DecompressionRatioExceeded::compressed: u64
 pub GifError::DecompressionRatioExceeded::decompressed: u64
@@ -179,12 +173,18 @@ pub GifError::FrameDimensionMismatch::actual_height: u16
 pub GifError::FrameDimensionMismatch::actual_width: u16
 pub GifError::FrameDimensionMismatch::expected_height: u16
 pub GifError::FrameDimensionMismatch::expected_width: u16
-pub GifError::GifCrate
-pub GifError::GifCrate::message: alloc::string::String
+pub GifError::FrameOutOfBounds
+pub GifError::FrameOutOfBounds::canvas_height: u16
+pub GifError::FrameOutOfBounds::canvas_width: u16
+pub GifError::FrameOutOfBounds::frame_height: u16
+pub GifError::FrameOutOfBounds::frame_left: u16
+pub GifError::FrameOutOfBounds::frame_top: u16
+pub GifError::FrameOutOfBounds::frame_width: u16
+pub GifError::InvalidBackgroundIndex
+pub GifError::InvalidBackgroundIndex::index: u8
+pub GifError::InvalidBackgroundIndex::palette_len: usize
 pub GifError::InvalidDecoderState
 pub GifError::InvalidDecoderState::message: &'static str
-pub GifError::InvalidDisposalMethod
-pub GifError::InvalidDisposalMethod::value: u8
 pub GifError::InvalidEncoderState
 pub GifError::InvalidEncoderState::message: &'static str
 pub GifError::InvalidFrameBounds
@@ -197,6 +197,8 @@ pub GifError::InvalidFrameBounds::frame_width: u16
 pub GifError::InvalidHeader
 pub GifError::InvalidMinCodeSize
 pub GifError::InvalidMinCodeSize::value: u8
+pub GifError::InvalidPalette
+pub GifError::InvalidPalette::message: &'static str
 pub GifError::InvalidScreenDescriptor
 pub GifError::Io
 pub GifError::Io::context: core::option::Option<&'static str>
@@ -211,6 +213,9 @@ pub GifError::MissingPalette::frame_index: usize
 pub GifError::OutputTooLarge
 pub GifError::OutputTooLarge::max: u64
 pub GifError::OutputTooLarge::size: u64
+pub GifError::PaletteIndexOutOfBounds
+pub GifError::PaletteIndexOutOfBounds::index: u8
+pub GifError::PaletteIndexOutOfBounds::palette_len: usize
 pub GifError::QuantizationFailed
 pub GifError::QuantizationFailed::message: &'static str
 pub GifError::SinkWrite
@@ -229,115 +234,103 @@ pub GifError::ZeroDimensionFrame
 pub GifError::ZeroDimensionFrame::frame_height: u16
 pub GifError::ZeroDimensionFrame::frame_index: usize
 pub GifError::ZeroDimensionFrame::frame_width: u16
-#[non_exhaustive] pub enum PaletteStrategy
-pub PaletteStrategy::Global
-pub PaletteStrategy::PerFrame
-pub PaletteStrategy::Shared
-#[non_exhaustive] pub enum Quantizer
-pub Quantizer::Zenquant
-pub Quantizer::Zenquant::dithering: f32
-pub fn Quantizer::auto() -> Self
-pub fn Quantizer::zenquant() -> Self
-pub fn Quantizer::zenquant_with_dithering(f32) -> Self
 #[non_exhaustive] pub enum QuantizerBackend
 pub QuantizerBackend::ColorQuant = 3
 pub QuantizerBackend::Imagequant = 1
-pub QuantizerBackend::Quantette = 4
 pub QuantizerBackend::Quantizr = 2
 pub QuantizerBackend::Zenquant = 0
-pub fn QuantizerBackend::create_quantizer(&self) -> core::option::Option<alloc::boxed::Box<dyn QuantizerTrait>>
+pub fn QuantizerBackend::create_quantizer(&self) -> core::option::Option<alloc::boxed::Box<dyn Quantizer>>
 pub fn QuantizerBackend::first_available(&[QuantizerBackend]) -> core::option::Option<QuantizerBackend>
 pub fn QuantizerBackend::is_available(&self) -> bool
-#[non_exhaustive] pub enum Repeat
+pub enum Repeat
 pub Repeat::Count(u16)
 pub Repeat::Infinite
 pub Repeat::Once
 #[non_exhaustive] pub struct ComposedFrame
-pub ComposedFrame::delay: u16
-pub ComposedFrame::height: u16
-pub ComposedFrame::index: usize
-pub ComposedFrame::palette: core::option::Option<Palette>
-pub ComposedFrame::pixels: alloc::vec::Vec<Rgba>
-pub ComposedFrame::width: u16
 pub fn ComposedFrame::as_bytes(&self) -> &[u8]
+pub fn ComposedFrame::as_rgba(&self) -> &[Rgba]
+pub const fn ComposedFrame::delay(&self) -> u16
 pub fn ComposedFrame::get_pixel(&self, u16, u16) -> core::option::Option<Rgba>
-pub fn ComposedFrame::new(usize, u16, u16, u16, alloc::vec::Vec<Rgba>) -> Self
-pub fn ComposedFrame::pixel_count(&self) -> usize
-pub fn ComposedFrame::with_palette(usize, u16, u16, u16, alloc::vec::Vec<Rgba>, Palette) -> Self
-pub struct Decoder<'a, R: alloc::io::read::Read>
-pub fn Decoder<'a, R>::decode_all(&mut self) -> Result<alloc::vec::Vec<ComposedFrame>>
-pub fn Decoder<'a, R>::frame_index(&self) -> usize
-pub fn Decoder<'a, R>::frames(self) -> FrameIterator<'a, R>
-pub fn Decoder<'a, R>::height(&self) -> u16
-pub fn Decoder<'a, R>::into_stats(self) -> Stats
-pub fn Decoder<'a, R>::is_finished(&self) -> bool
-pub fn Decoder<'a, R>::metadata(&self) -> &Metadata
-pub fn Decoder<'a, R>::new(R, Limits, &'a dyn enough::Stop) -> Result<Self>
-pub fn Decoder<'a, R>::next_frame(&mut self) -> Result<core::option::Option<ComposedFrame>>
-pub fn Decoder<'a, R>::next_frame_take(&mut self) -> Result<core::option::Option<ComposedFrame>>
-pub fn Decoder<'a, R>::repeat(&self) -> Repeat
-pub fn Decoder<'a, R>::stats(&self) -> &Stats
-pub fn Decoder<'a, R>::width(&self) -> u16
-pub fn Decoder<'a, R>::with_next_frame<F, T>(&mut self, F) -> Result<core::option::Option<T>> where F: core::ops::function::FnOnce(usize, u16, &[Rgba]) -> T
-pub fn Decoder<'static, R>::with_owned_stop(R, Limits, alloc::rcs::arc::Arc<dyn enough::Stop>) -> Result<Self>
+pub const fn ComposedFrame::height(&self) -> u16
+pub const fn ComposedFrame::index(&self) -> usize
+pub fn ComposedFrame::into_pixels(self) -> zenpixels::pixel::buf::PixelBuf
+pub fn ComposedFrame::palette(&self) -> core::option::Option<PaletteRef<'_>>
+pub const fn ComposedFrame::pixel_count(&self) -> usize
+pub fn ComposedFrame::pixels(&self) -> zenpixels::pixel::view::PixelView<'_>
+pub const fn ComposedFrame::width(&self) -> u16
+pub struct ComposedFrameRef<'a>
+pub fn ComposedFrameRef<'a>::as_bytes(&self) -> &'a [u8]
+pub fn ComposedFrameRef<'a>::as_rgba(&self) -> &'a [Rgba]
+pub const fn ComposedFrameRef<'a>::delay(&self) -> u16
+pub const fn ComposedFrameRef<'a>::height(&self) -> u16
+pub const fn ComposedFrameRef<'a>::index(&self) -> usize
+pub fn ComposedFrameRef<'a>::pixels(&self) -> zenpixels::pixel::view::PixelView<'a>
+pub const fn ComposedFrameRef<'a>::width(&self) -> u16
+pub struct DecodeRequest<'a>
+pub fn DecodeRequest<'a>::decode(self, &[u8]) -> Result<GifDecodeOutput>
+pub const fn DecodeRequest<'a>::new(&'a GifDecoderConfig) -> Self
+pub const fn DecodeRequest<'a>::with_limits(self, &'a Limits) -> Self
+pub const fn DecodeRequest<'a>::with_pulse(self, &'a dyn how_far::pulse::Pulse) -> Self
+pub struct Decoder<R: std::io::Read>
+pub fn Decoder<R>::decode_all(&mut self, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<alloc::vec::Vec<ComposedFrame>>
+pub fn Decoder<R>::frame_index(&self) -> usize
+pub fn Decoder<R>::frames(self) -> FrameIterator<R>
+pub fn Decoder<R>::height(&self) -> u16
+pub fn Decoder<R>::is_finished(&self) -> bool
+pub fn Decoder<R>::metadata(&self) -> &Metadata
+pub fn Decoder<R>::new(R, Limits, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<Self>
+pub fn Decoder<R>::next_frame(&mut self, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<core::option::Option<ComposedFrame>>
+pub fn Decoder<R>::next_frame_take(&mut self, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<core::option::Option<ComposedFrame>>
+pub fn Decoder<R>::next_raw_frame(&mut self, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<core::option::Option<RawFrame>>
+pub fn Decoder<R>::repeat(&self) -> Repeat
+pub fn Decoder<R>::width(&self) -> u16
+pub fn Decoder<R>::with_next_frame<F, T>(&mut self, core::option::Option<&dyn how_far::pulse::Pulse>, F) -> Result<core::option::Option<T>> where F: core::ops::function::FnOnce(ComposedFrameRef<'_>) -> T
 pub struct EncodeRequest<'a>
-pub fn EncodeRequest<'a>::build(self) -> Result<Encoder<'a>>
-pub fn EncodeRequest<'a>::encode(self, alloc::vec::Vec<FrameInput>) -> Result<alloc::vec::Vec<u8>>
-pub fn EncodeRequest<'a>::encode_into(self, alloc::vec::Vec<FrameInput>, &mut alloc::vec::Vec<u8>) -> Result<()>
-pub fn EncodeRequest<'a>::encode_to<W: core::io::write::Write>(self, alloc::vec::Vec<FrameInput>, W) -> Result<()>
-pub fn EncodeRequest<'a>::limits(self, &'a Limits) -> Self
-pub fn EncodeRequest<'a>::new(&'a EncoderConfig, u16, u16) -> Self
-pub fn EncodeRequest<'a>::stop(self, &'a dyn enough::Stop) -> Self
-pub struct Encoder<'a>
-pub fn Encoder<'a>::add_frame(&mut self, FrameInput) -> Result<()>
-pub fn Encoder<'a>::add_frame_with_stop(&mut self, FrameInput, &dyn enough::Stop) -> Result<()>
-pub fn Encoder<'a>::config(&self) -> &EncoderConfig
-pub fn Encoder<'a>::consume_output(&mut self, usize)
-pub fn Encoder<'a>::finish(self) -> Result<alloc::vec::Vec<u8>>
-pub fn Encoder<'a>::finish_with_stop(self, &dyn enough::Stop) -> Result<alloc::vec::Vec<u8>>
-pub fn Encoder<'a>::frame_index(&self) -> usize
-pub fn Encoder<'a>::from_metadata(&Metadata, &'a Limits, &'a dyn enough::Stop) -> Result<Self>
-pub fn Encoder<'a>::handed_out(&self) -> u64
-pub fn Encoder<'a>::pending_output(&self) -> &[u8]
-pub fn Encoder<'a>::stats(&self) -> &Stats
-pub fn Encoder<'a>::take_output(&mut self, &mut alloc::vec::Vec<u8>)
-#[non_exhaustive] pub struct EncoderConfig
-pub EncoderConfig::dithering: f32
-pub EncoderConfig::global_palette: core::option::Option<alloc::vec::Vec<Rgba>>
-pub EncoderConfig::lossy_tolerance: u8
-pub EncoderConfig::max_buffer_bytes: usize
-pub EncoderConfig::max_buffer_frames: usize
-pub EncoderConfig::palette_error_threshold: core::option::Option<f32>
-pub EncoderConfig::quality: u8
-pub EncoderConfig::quantizer: core::option::Option<Quantizer>
-pub EncoderConfig::quantizer_preference: core::option::Option<alloc::vec::Vec<QuantizerBackend>>
-pub EncoderConfig::repeat: Repeat
-pub EncoderConfig::shared_palette: bool
-pub EncoderConfig::use_transparency: bool
-pub fn EncoderConfig::dithering(self, f32) -> Self
-pub fn EncoderConfig::for_round_trip(self) -> Self
-pub fn EncoderConfig::global_palette(self, alloc::vec::Vec<Rgba>) -> Self
-pub fn EncoderConfig::lossy_tolerance(self, u8) -> Self
-pub fn EncoderConfig::max_buffer_bytes(self, usize) -> Self
-pub fn EncoderConfig::max_buffer_frames(self, usize) -> Self
-pub fn EncoderConfig::new() -> Self
-pub fn EncoderConfig::palette_error_threshold(self, core::option::Option<f32>) -> Self
-pub fn EncoderConfig::quality(self, u8) -> Self
-pub fn EncoderConfig::quantizer(self, Quantizer) -> Self
-pub fn EncoderConfig::quantizer_preference(self, impl core::convert::Into<alloc::vec::Vec<QuantizerBackend>>) -> Self
-pub fn EncoderConfig::repeat(self, Repeat) -> Self
-pub fn EncoderConfig::shared_palette(self, bool) -> Self
-pub fn EncoderConfig::use_transparency(self, bool) -> Self
-#[non_exhaustive] pub struct FrameInput
-pub FrameInput::delay: u16
-pub FrameInput::height: u16
-pub FrameInput::palette: core::option::Option<Palette>
-pub FrameInput::pixels: alloc::vec::Vec<Rgba>
-pub FrameInput::width: u16
-pub fn FrameInput::from_bytes(u16, u16, u16, &[u8]) -> Self
-pub fn FrameInput::new(u16, u16, u16, alloc::vec::Vec<Rgba>) -> Self
-pub fn FrameInput::with_palette(u16, u16, u16, alloc::vec::Vec<Rgba>, Palette) -> Self
-pub struct FrameIterator<'a, R: alloc::io::read::Read>
+pub fn EncodeRequest<'a>::encode_frame(self, FrameInput<'_>) -> Result<EncodedGif>
+pub fn EncodeRequest<'a>::encode_frames(self, &[FrameInput<'_>]) -> Result<EncodedGif>
+pub const fn EncodeRequest<'a>::new(&'a GifEncoderConfig) -> Self
+pub const fn EncodeRequest<'a>::with_limits(self, &'a Limits) -> Self
+pub const fn EncodeRequest<'a>::with_pulse(self, &'a dyn how_far::pulse::Pulse) -> Self
+pub const fn EncodeRequest<'a>::with_quantizer(self, &'a dyn Quantizer) -> Self
+#[non_exhaustive] pub struct EncodedGif
+pub fn EncodedGif::data(&self) -> &[u8]
+pub const fn EncodedGif::info(&self) -> &EncodedGifInfo
+pub fn EncodedGif::into_vec(self) -> alloc::vec::Vec<u8>
+#[non_exhaustive] pub struct EncodedGifInfo
+pub const fn EncodedGifInfo::frame_count(&self) -> usize
+pub const fn EncodedGifInfo::has_global_palette(&self) -> bool
+pub const fn EncodedGifInfo::height(&self) -> u16
+pub const fn EncodedGifInfo::repeat(&self) -> Repeat
+pub const fn EncodedGifInfo::total_duration_cs(&self) -> u64
+pub const fn EncodedGifInfo::width(&self) -> u16
+pub struct Encoder(_)
+pub fn Encoder::add_frame(&mut self, FrameInput<'_>, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<()>
+pub fn Encoder::config(&self) -> &GifEncoderConfig
+pub fn Encoder::consume_output(&mut self, usize)
+pub fn Encoder::finish(self, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<EncodedGif>
+pub fn Encoder::frame_index(&self) -> usize
+pub fn Encoder::from_metadata(&Metadata, Limits) -> Result<Self>
+pub fn Encoder::handed_out(&self) -> u64
+pub fn Encoder::new(u16, u16, GifEncoderConfig) -> Result<Self>
+pub fn Encoder::pending_output(&self) -> &[u8]
+pub fn Encoder::take_output(&mut self, &mut alloc::vec::Vec<u8>)
+pub struct FrameInput<'a>
+pub const fn FrameInput<'a>::delay(&self) -> u16
+pub const fn FrameInput<'a>::disposal(&self) -> core::option::Option<DisposalMethod>
+pub fn FrameInput<'a>::from_rgb_bytes(u16, u16, u16, &'a [u8]) -> Result<Self>
+pub fn FrameInput<'a>::from_rgba(u16, u16, u16, &'a [Rgba]) -> Result<Self>
+pub fn FrameInput<'a>::from_rgba_bytes(u16, u16, u16, &'a [u8]) -> Result<Self>
+pub const fn FrameInput<'a>::height(&self) -> u16
+pub fn FrameInput<'a>::new(zenpixels::pixel::view::PixelView<'a>, u16) -> Result<Self>
+pub fn FrameInput<'a>::pixels(&self) -> zenpixels::pixel::view::PixelView<'a>
+pub const fn FrameInput<'a>::remap_palette(&self) -> core::option::Option<PaletteRef<'a>>
+pub const fn FrameInput<'a>::width(&self) -> u16
+pub const fn FrameInput<'a>::with_disposal(self, DisposalMethod) -> Self
+pub const fn FrameInput<'a>::with_remap_palette(self, PaletteRef<'a>) -> Self
+pub struct FrameIterator<R: std::io::Read>
+#[non_exhaustive] pub struct FrameStep
+pub const fn FrameStep::delay(&self) -> u16
+pub const fn FrameStep::index(&self) -> usize
 pub struct GifAnimationFrameDecoder
 pub struct GifAnimationFrameEncoder
 #[non_exhaustive] pub struct GifCustomParams
@@ -357,113 +350,203 @@ pub fn GifCustomParams::with_quantizer(self, QuantizerBackend) -> Self
 pub fn GifCustomParams::with_shared_palette(self, bool) -> Self
 pub fn GifCustomParams::with_transparency(self, bool) -> Self
 pub struct GifDecodeJob
+#[non_exhaustive] pub struct GifDecodeOutput
+pub fn GifDecodeOutput::frames(&self) -> &[ComposedFrame]
+pub fn GifDecodeOutput::into_frames(self) -> alloc::vec::Vec<ComposedFrame>
+pub const fn GifDecodeOutput::metadata(&self) -> &Metadata
 pub struct GifDecoder<'a>
-pub struct GifDecoderConfig
+#[non_exhaustive] pub struct GifDecoderConfig
 pub fn GifDecoderConfig::decode(&self, &[u8]) -> core::result::Result<zencodec::output::DecodeOutput, whereat::at::At<zencodec::error::CodecError>>
+pub const fn GifDecoderConfig::decode_request(&self) -> DecodeRequest<'_>
+pub fn GifDecoderConfig::effective_limits(&self) -> Limits
 pub fn GifDecoderConfig::new() -> Self
 pub fn GifDecoderConfig::probe_full(&self, &[u8]) -> core::result::Result<zencodec::info::ImageInfo, whereat::at::At<zencodec::error::CodecError>>
 pub fn GifDecoderConfig::probe_header(&self, &[u8]) -> core::result::Result<zencodec::info::ImageInfo, whereat::at::At<zencodec::error::CodecError>>
 pub fn GifDecoderConfig::with_frame_bounds(self, FrameBounds) -> Self
+pub fn GifDecoderConfig::with_limits(self, Limits) -> Self
 pub struct GifEncodeJob
 pub struct GifEncoder
-pub struct GifEncoderConfig
-pub fn GifEncoderConfig::inner(&self) -> &EncoderConfig
-pub fn GifEncoderConfig::inner_mut(&mut self) -> &mut EncoderConfig
+#[non_exhaustive] pub struct GifEncoderConfig
+pub const fn GifEncoderConfig::background_color_index(&self) -> u8
+pub fn GifEncoderConfig::comments(&self) -> &[alloc::string::String]
+pub const fn GifEncoderConfig::dithering(&self) -> f32
+pub const fn GifEncoderConfig::encode_request(&self) -> EncodeRequest<'_>
+pub fn GifEncoderConfig::for_round_trip(self) -> Self
+pub fn GifEncoderConfig::from_metadata(&Metadata) -> Self
+pub fn GifEncoderConfig::global_palette(&self) -> core::option::Option<PaletteRef<'_>>
+pub const fn GifEncoderConfig::limits(&self) -> &Limits
+pub const fn GifEncoderConfig::lossy_tolerance(&self) -> u8
+pub const fn GifEncoderConfig::max_buffer_bytes(&self) -> usize
+pub const fn GifEncoderConfig::max_buffer_frames(&self) -> usize
 pub fn GifEncoderConfig::new() -> Self
+pub const fn GifEncoderConfig::palette_error_threshold(&self) -> core::option::Option<f32>
+pub const fn GifEncoderConfig::pixel_aspect_ratio(&self) -> u8
+pub const fn GifEncoderConfig::quality(&self) -> u8
+pub const fn GifEncoderConfig::quantizer(&self) -> core::option::Option<QuantizerBackend>
+pub fn GifEncoderConfig::quantizer_preference(&self) -> core::option::Option<&[QuantizerBackend]>
+pub const fn GifEncoderConfig::repeat(&self) -> Repeat
+pub const fn GifEncoderConfig::shared_palette(&self) -> bool
+pub const fn GifEncoderConfig::use_transparency(&self) -> bool
+pub const fn GifEncoderConfig::with_background_color_index(self, u8) -> Self
+pub fn GifEncoderConfig::with_comment(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn GifEncoderConfig::with_comments(self, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn GifEncoderConfig::with_dithering(self, f32) -> Self
-pub fn GifEncoderConfig::with_global_palette(self, alloc::vec::Vec<Rgba>) -> Self
-pub fn GifEncoderConfig::with_lossy_tolerance(self, u8) -> Self
-pub fn GifEncoderConfig::with_max_buffer_bytes(self, usize) -> Self
-pub fn GifEncoderConfig::with_max_buffer_frames(self, usize) -> Self
-pub fn GifEncoderConfig::with_palette_error_threshold(self, core::option::Option<f32>) -> Self
-pub fn GifEncoderConfig::with_quality(self, f32) -> Self
-pub fn GifEncoderConfig::with_quantizer(self, Quantizer) -> Self
-pub fn GifEncoderConfig::with_repeat(self, Repeat) -> Self
-pub fn GifEncoderConfig::with_shared_palette(self, bool) -> Self
-pub fn GifEncoderConfig::with_transparency(self, bool) -> Self
-pub struct IncrementalDecoder<'a>
-pub fn IncrementalDecoder<'a>::finish(&mut self) -> Result<()>
-pub fn IncrementalDecoder<'a>::frame(&self) -> core::option::Option<zenpixels::pixel::view::PixelView<'_>>
-pub fn IncrementalDecoder<'a>::metadata(&self) -> core::option::Option<&Metadata>
-pub fn IncrementalDecoder<'a>::new(Limits, &'a dyn enough::Stop) -> Self
-pub fn IncrementalDecoder<'a>::push(&mut self, &[u8]) -> Result<(usize, DecodeEvent)>
-pub fn IncrementalDecoder<'a>::stats(&self) -> &Stats
+pub fn GifEncoderConfig::with_global_palette(self, Palette) -> Self
+pub fn GifEncoderConfig::with_limits(self, Limits) -> Self
+pub const fn GifEncoderConfig::with_lossy_tolerance(self, u8) -> Self
+pub const fn GifEncoderConfig::with_max_buffer_bytes(self, usize) -> Self
+pub const fn GifEncoderConfig::with_max_buffer_frames(self, usize) -> Self
+pub const fn GifEncoderConfig::with_palette_error_threshold(self, core::option::Option<f32>) -> Self
+pub const fn GifEncoderConfig::with_pixel_aspect_ratio(self, u8) -> Self
+pub fn GifEncoderConfig::with_quality(self, u8) -> Self
+pub const fn GifEncoderConfig::with_quantizer(self, QuantizerBackend) -> Self
+pub fn GifEncoderConfig::with_quantizer_preference(self, impl core::convert::Into<alloc::vec::Vec<QuantizerBackend>>) -> Self
+pub const fn GifEncoderConfig::with_repeat(self, Repeat) -> Self
+pub const fn GifEncoderConfig::with_shared_palette(self, bool) -> Self
+pub const fn GifEncoderConfig::with_transparency(self, bool) -> Self
+pub struct GifStreamingDecoder
+pub struct IncrementalDecoder
+pub fn IncrementalDecoder::finish(&mut self, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<()>
+pub fn IncrementalDecoder::frame(&self) -> core::option::Option<zenpixels::pixel::view::PixelView<'_>>
+pub fn IncrementalDecoder::metadata(&self) -> core::option::Option<&Metadata>
+pub fn IncrementalDecoder::new(Limits) -> Self
+pub fn IncrementalDecoder::new_raw(Limits) -> Self
+pub fn IncrementalDecoder::push(&mut self, &[u8], core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<PushOutcome>
+pub fn IncrementalDecoder::raw_frame(&self) -> core::option::Option<RawFrameRef<'_>>
 #[non_exhaustive] pub struct Limits
-pub Limits::max_animation_ms: core::option::Option<u64>
-pub Limits::max_decompression_ratio: core::option::Option<f64>
-pub Limits::max_file_size: core::option::Option<u64>
-pub Limits::max_frame_count: core::option::Option<u64>
-pub Limits::max_height: core::option::Option<u16>
-pub Limits::max_memory: core::option::Option<u64>
-pub Limits::max_output_bytes: core::option::Option<u64>
-pub Limits::max_total_pixels: core::option::Option<u64>
-pub Limits::max_width: core::option::Option<u16>
-pub fn Limits::check_animation_duration(&self, u64) -> Result<()>
-pub fn Limits::check_decompression_ratio(&self, u64, u64) -> Result<()>
-pub fn Limits::check_dimensions(&self, u16, u16) -> Result<()>
-pub fn Limits::check_file_size(&self, u64) -> Result<()>
-pub fn Limits::check_frame_count(&self, u64) -> Result<()>
-pub fn Limits::check_output_bytes(&self, u64) -> Result<()>
-pub fn Limits::max_animation_ms(self, u64) -> Self
-pub fn Limits::max_decompression_ratio(self, f64) -> Self
-pub fn Limits::max_dimensions(self, u16, u16) -> Self
-pub fn Limits::max_file_size(self, u64) -> Self
-pub fn Limits::max_frame_count(self, u64) -> Self
-pub fn Limits::max_memory(self, u64) -> Self
-pub fn Limits::max_output_bytes(self, u64) -> Self
-pub fn Limits::max_total_pixels(self, u64) -> Self
-pub fn Limits::none() -> Self
-pub fn Limits::with_frame_bounds(self, FrameBounds) -> Self
+pub const fn Limits::frame_bounds(&self) -> FrameBounds
+pub const fn Limits::max_animation_ms(&self) -> core::option::Option<u64>
+pub const fn Limits::max_decompression_ratio(&self) -> core::option::Option<f64>
+pub const fn Limits::max_file_size(&self) -> core::option::Option<u64>
+pub const fn Limits::max_frame_count(&self) -> core::option::Option<u64>
+pub const fn Limits::max_height(&self) -> core::option::Option<u16>
+pub const fn Limits::max_memory(&self) -> core::option::Option<u64>
+pub const fn Limits::max_output_bytes(&self) -> core::option::Option<u64>
+pub const fn Limits::max_total_pixels(&self) -> core::option::Option<u64>
+pub const fn Limits::max_width(&self) -> core::option::Option<u16>
+pub const fn Limits::none() -> Self
+pub const fn Limits::with_frame_bounds(self, FrameBounds) -> Self
+pub const fn Limits::with_max_animation_ms(self, u64) -> Self
+pub const fn Limits::with_max_decompression_ratio(self, f64) -> Self
+pub const fn Limits::with_max_dimensions(self, u16, u16) -> Self
+pub const fn Limits::with_max_file_size(self, u64) -> Self
+pub const fn Limits::with_max_frame_count(self, u64) -> Self
+pub const fn Limits::with_max_memory(self, u64) -> Self
+pub const fn Limits::with_max_output_bytes(self, u64) -> Self
+pub const fn Limits::with_max_total_pixels(self, u64) -> Self
 #[non_exhaustive] pub struct Metadata
-pub Metadata::background_color_index: core::option::Option<u8>
-pub Metadata::comments: alloc::vec::Vec<alloc::string::String>
-pub Metadata::frame_count: usize
-pub Metadata::global_palette: core::option::Option<Palette>
-pub Metadata::height: u16
-pub Metadata::pixel_aspect_ratio: core::option::Option<f32>
-pub Metadata::repeat: Repeat
-pub Metadata::width: u16
-pub fn Metadata::background_color(&self) -> Rgba
-pub fn Metadata::total_duration_centiseconds(&self, &[impl core::convert::AsRef<RawFrame>]) -> u64
+pub fn Metadata::background_color(&self) -> core::option::Option<[u8; 3]>
+pub const fn Metadata::background_color_index(&self) -> core::option::Option<u8>
+pub fn Metadata::comments(&self) -> &[alloc::string::String]
+pub const fn Metadata::frame_count(&self) -> usize
+pub fn Metadata::global_palette(&self) -> core::option::Option<PaletteRef<'_>>
+pub const fn Metadata::height(&self) -> u16
+pub fn Metadata::pixel_aspect_ratio(&self) -> core::option::Option<f32>
+pub const fn Metadata::pixel_aspect_ratio_raw(&self) -> u8
+pub const fn Metadata::repeat(&self) -> Repeat
+pub const fn Metadata::width(&self) -> u16
 pub struct Palette
-pub fn Palette::colors(&self) -> &[Rgba]
-pub fn Palette::empty() -> Self
-pub fn Palette::find_nearest(&self, Rgba) -> u8
-pub fn Palette::find_transparent_index(&self) -> core::option::Option<u8>
-pub fn Palette::from_rgb_bytes(&[u8]) -> Self
-pub fn Palette::from_rgba(alloc::vec::Vec<Rgba>) -> Self
-pub fn Palette::get(&self, u8) -> core::option::Option<Rgba>
-pub fn Palette::get_or_transparent(&self, u8) -> Rgba
-pub fn Palette::is_empty(&self) -> bool
+pub fn Palette::as_ref(&self) -> PaletteRef<'_>
+pub fn Palette::as_rgb_bytes(&self) -> &[u8]
+pub fn Palette::entries(&self) -> &[[u8; 3]]
+pub fn Palette::from_rgb(&[[u8; 3]]) -> Result<Self>
+pub fn Palette::from_rgb_bytes(&[u8]) -> Result<Self>
+pub fn Palette::get(&self, u8) -> core::option::Option<[u8; 3]>
 pub fn Palette::len(&self) -> usize
-pub fn Palette::lookup_table(&self) -> [Rgba; 256]
-pub fn Palette::map_pixels(&self, &[Rgba]) -> (alloc::vec::Vec<u8>, core::option::Option<u8>)
-pub fn Palette::to_rgb_bytes(&self) -> alloc::vec::Vec<u8>
+pub fn Palette::min_bit_depth(&self) -> u8
+pub fn Palette::new(alloc::vec::Vec<[u8; 3]>) -> Result<Self>
+pub struct PaletteRef<'a>(_)
+pub fn PaletteRef<'a>::as_rgb_bytes(self) -> &'a [u8]
+pub const fn PaletteRef<'a>::entries(self) -> &'a [[u8; 3]]
+pub fn PaletteRef<'a>::from_rgb_bytes(&'a [u8]) -> Result<Self>
+pub fn PaletteRef<'a>::get(self, u8) -> core::option::Option<[u8; 3]>
+pub const fn PaletteRef<'a>::len(self) -> usize
+pub const fn PaletteRef<'a>::min_bit_depth(self) -> u8
+pub fn PaletteRef<'a>::new(&'a [[u8; 3]]) -> Result<Self>
+pub fn PaletteRef<'a>::to_owned(self) -> Palette
+#[non_exhaustive] pub struct PushOutcome
+pub const fn PushOutcome::consumed(&self) -> usize
+pub const fn PushOutcome::event(&self) -> DecodeEvent
 #[non_exhaustive] pub struct QuantizeConfig
-pub QuantizeConfig::dithering: f32
-pub QuantizeConfig::max_palette_frames: core::option::Option<usize>
-pub QuantizeConfig::quality: u8
-pub QuantizeConfig::use_background: bool
-pub fn QuantizeConfig::for_round_trip() -> Self
-pub fn QuantizeConfig::max_palette_frames(self, usize) -> Self
+pub const fn QuantizeConfig::dithering(&self) -> f32
+pub const fn QuantizeConfig::for_round_trip() -> Self
+pub const fn QuantizeConfig::max_palette_frames(&self) -> core::option::Option<usize>
+pub const fn QuantizeConfig::new() -> Self
+pub const fn QuantizeConfig::quality(&self) -> u8
+pub const fn QuantizeConfig::use_background(&self) -> bool
+pub const fn QuantizeConfig::with_background(self, bool) -> Self
+pub fn QuantizeConfig::with_dithering(self, f32) -> Self
+pub const fn QuantizeConfig::with_max_palette_frames(self, core::option::Option<usize>) -> Self
+pub const fn QuantizeConfig::with_quality(self, u8) -> Self
 #[non_exhaustive] pub struct QuantizedFrame
-pub QuantizedFrame::palette: alloc::vec::Vec<u8>
-pub QuantizedFrame::pixels: alloc::vec::Vec<u8>
-pub QuantizedFrame::transparent_index: core::option::Option<u8>
+pub fn QuantizedFrame::indices(&self) -> &[u8]
+pub fn QuantizedFrame::into_palette(self) -> Palette
+pub fn QuantizedFrame::new(Palette, alloc::vec::Vec<u8>, core::option::Option<u8>) -> Result<Self>
+pub fn QuantizedFrame::palette(&self) -> PaletteRef<'_>
+pub const fn QuantizedFrame::transparent_index(&self) -> core::option::Option<u8>
+pub struct RawEncoder
+pub fn RawEncoder::add_frame(&mut self, RawFrameRef<'_>, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<()>
+pub fn RawEncoder::consume_output(&mut self, usize)
+pub fn RawEncoder::finish(self, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<EncodedGif>
+pub const fn RawEncoder::frame_count(&self) -> usize
+pub const fn RawEncoder::handed_out(&self) -> u64
+pub fn RawEncoder::new(RawEncoderConfig) -> Result<Self>
+pub fn RawEncoder::pending_output(&self) -> &[u8]
+pub fn RawEncoder::take_output(&mut self, &mut alloc::vec::Vec<u8>)
+#[non_exhaustive] pub struct RawEncoderConfig
+pub const fn RawEncoderConfig::background_color_index(&self) -> u8
+pub fn RawEncoderConfig::comments(&self) -> &[alloc::string::String]
+pub fn RawEncoderConfig::global_palette(&self) -> core::option::Option<PaletteRef<'_>>
+pub const fn RawEncoderConfig::height(&self) -> u16
+pub const fn RawEncoderConfig::limits(&self) -> &Limits
+pub fn RawEncoderConfig::new(u16, u16) -> Result<Self>
+pub const fn RawEncoderConfig::pixel_aspect_ratio(&self) -> u8
+pub const fn RawEncoderConfig::repeat(&self) -> Repeat
+pub const fn RawEncoderConfig::width(&self) -> u16
+pub const fn RawEncoderConfig::with_background_color_index(self, u8) -> Self
+pub fn RawEncoderConfig::with_comment(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn RawEncoderConfig::with_comments(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn RawEncoderConfig::with_global_palette(self, Palette) -> Self
+pub fn RawEncoderConfig::with_limits(self, Limits) -> Self
+pub const fn RawEncoderConfig::with_pixel_aspect_ratio(self, u8) -> Self
+pub const fn RawEncoderConfig::with_repeat(self, Repeat) -> Self
 #[non_exhaustive] pub struct RawFrame
-pub RawFrame::delay: u16
-pub RawFrame::disposal: DisposalMethod
-pub RawFrame::height: u16
-pub RawFrame::index: usize
-pub RawFrame::interlaced: bool
-pub RawFrame::left: u16
-pub RawFrame::needs_user_input: bool
-pub RawFrame::palette: core::option::Option<Palette>
-pub RawFrame::pixels: alloc::vec::Vec<u8>
-pub RawFrame::top: u16
-pub RawFrame::transparent: core::option::Option<u8>
-pub RawFrame::width: u16
-pub fn RawFrame::buffer_size(&self) -> usize
+pub fn RawFrame::as_ref(&self) -> RawFrameRef<'_>
+pub const fn RawFrame::delay(&self) -> u16
+pub const fn RawFrame::disposal(&self) -> DisposalMethod
+pub const fn RawFrame::height(&self) -> u16
+pub const fn RawFrame::index(&self) -> usize
+pub fn RawFrame::indices(&self) -> &[u8]
+pub const fn RawFrame::interlaced(&self) -> bool
+pub fn RawFrame::into_indices(self) -> alloc::vec::Vec<u8>
+pub const fn RawFrame::left(&self) -> u16
+pub fn RawFrame::local_palette(&self) -> core::option::Option<PaletteRef<'_>>
+pub const fn RawFrame::needs_user_input(&self) -> bool
+pub const fn RawFrame::top(&self) -> u16
+pub const fn RawFrame::transparent_index(&self) -> core::option::Option<u8>
+pub const fn RawFrame::width(&self) -> u16
+pub struct RawFrameRef<'a>
+pub const fn RawFrameRef<'a>::delay(&self) -> u16
+pub const fn RawFrameRef<'a>::disposal(&self) -> DisposalMethod
+pub const fn RawFrameRef<'a>::height(&self) -> u16
+pub const fn RawFrameRef<'a>::index(&self) -> usize
+pub const fn RawFrameRef<'a>::indices(&self) -> &'a [u8]
+pub const fn RawFrameRef<'a>::interlaced(&self) -> bool
+pub const fn RawFrameRef<'a>::left(&self) -> u16
+pub const fn RawFrameRef<'a>::local_palette(&self) -> core::option::Option<PaletteRef<'a>>
+pub const fn RawFrameRef<'a>::needs_user_input(&self) -> bool
+pub fn RawFrameRef<'a>::new(u16, u16, &'a [u8]) -> Result<Self>
+pub fn RawFrameRef<'a>::to_owned(&self) -> RawFrame
+pub const fn RawFrameRef<'a>::top(&self) -> u16
+pub const fn RawFrameRef<'a>::transparent_index(&self) -> core::option::Option<u8>
+pub const fn RawFrameRef<'a>::width(&self) -> u16
+pub const fn RawFrameRef<'a>::with_delay(self, u16) -> Self
+pub const fn RawFrameRef<'a>::with_disposal(self, DisposalMethod) -> Self
+pub const fn RawFrameRef<'a>::with_interlaced(self, bool) -> Self
+pub const fn RawFrameRef<'a>::with_local_palette(self, PaletteRef<'a>) -> Self
+pub const fn RawFrameRef<'a>::with_needs_user_input(self, bool) -> Self
+pub const fn RawFrameRef<'a>::with_offset(self, u16, u16) -> Self
+pub const fn RawFrameRef<'a>::with_transparent_index(self, core::option::Option<u8>) -> Self
 #[repr(C)] pub struct Rgba
 pub Rgba::a: u8
 pub Rgba::b: u8
@@ -472,143 +555,125 @@ pub Rgba::r: u8
 pub const Rgba::BLACK: Self
 pub const Rgba::TRANSPARENT: Self
 pub const Rgba::WHITE: Self
-pub fn Rgba::from_bytes([u8; 4]) -> Self
+pub const fn Rgba::from_bytes([u8; 4]) -> Self
 pub const fn Rgba::is_opaque(self) -> bool
 pub const fn Rgba::is_transparent(self) -> bool
 pub const fn Rgba::new(u8, u8, u8, u8) -> Self
 pub const fn Rgba::rgb(u8, u8, u8) -> Self
-pub fn Rgba::to_bytes(self) -> [u8; 4]
+pub const fn Rgba::to_bytes(self) -> [u8; 4]
 #[non_exhaustive] pub struct Screen
 pub fn Screen::background(&self) -> Rgba
-pub fn Screen::dealloc(&self, &Stats)
-pub fn Screen::global_palette(&self) -> core::option::Option<&Palette>
+pub fn Screen::global_palette(&self) -> core::option::Option<PaletteRef<'_>>
 pub fn Screen::height(&self) -> u16
 pub fn Screen::is_canvas_taken(&self) -> bool
 pub fn Screen::memory_usage(&self) -> usize
-pub fn Screen::new(u16, u16, core::option::Option<Palette>, core::option::Option<u8>, &Stats, &Limits) -> Result<Self>
+pub fn Screen::new(u16, u16, core::option::Option<Palette>, core::option::Option<u8>, &Limits) -> Result<Self>
 pub fn Screen::pixels(&self) -> &[Rgba]
-pub fn Screen::process_frame(&mut self, &RawFrame, &Stats, &Limits) -> Result<ComposedFrame>
-pub fn Screen::process_frame_in_place(&mut self, &RawFrame, &Stats, &Limits) -> Result<(usize, u16)>
-pub fn Screen::process_frame_take(&mut self, &RawFrame, &Stats, &Limits) -> Result<ComposedFrame>
-pub fn Screen::reset(&mut self, &Stats)
+pub fn Screen::process_frame(&mut self, RawFrameRef<'_>, &Limits) -> Result<ComposedFrame>
+pub fn Screen::process_frame_in_place(&mut self, RawFrameRef<'_>, &Limits) -> Result<FrameStep>
+pub fn Screen::process_frame_take(&mut self, RawFrameRef<'_>, &Limits) -> Result<ComposedFrame>
+pub fn Screen::reset(&mut self)
 pub fn Screen::width(&self) -> u16
 #[non_exhaustive] pub struct ScreenBuilder
-pub fn ScreenBuilder::background_index(self, u8) -> Self
-pub fn ScreenBuilder::build(self, &Stats, &Limits) -> Result<Screen>
-pub fn ScreenBuilder::global_palette(self, Palette) -> Self
+pub fn ScreenBuilder::build(self, &Limits) -> Result<Screen>
 pub fn ScreenBuilder::new(u16, u16) -> Self
-#[non_exhaustive] pub struct Stats
-pub fn Stats::alloc_count(&self) -> usize
-pub fn Stats::current(&self) -> usize
-pub fn Stats::dealloc_count(&self) -> usize
-pub fn Stats::new() -> Self
-pub fn Stats::peak(&self) -> usize
-pub fn Stats::reset(&self)
-pub fn Stats::snapshot(&self) -> StatsSnapshot
-pub fn Stats::total_allocated(&self) -> usize
-pub fn Stats::total_deallocated(&self) -> usize
-pub fn Stats::track_alloc(&self, usize)
-pub fn Stats::track_dealloc(&self, usize)
-pub fn Stats::try_alloc(&self, usize, &Limits) -> Result<()>
-#[non_exhaustive] pub struct StatsSnapshot
-pub StatsSnapshot::alloc_count: usize
-pub StatsSnapshot::current_bytes: usize
-pub StatsSnapshot::dealloc_count: usize
-pub StatsSnapshot::peak_bytes: usize
-pub StatsSnapshot::total_allocated: usize
-pub StatsSnapshot::total_deallocated: usize
-pub struct TrackedAlloc<'a>
-pub fn TrackedAlloc<'a>::bytes(&self) -> usize
-pub fn TrackedAlloc<'a>::forget(self) -> usize
-pub fn TrackedAlloc<'a>::new(&'a Stats, usize) -> Self
-pub fn TrackedAlloc<'a>::resize(&mut self, usize)
+pub fn ScreenBuilder::with_background_index(self, u8) -> Self
+pub fn ScreenBuilder::with_global_palette(self, Palette) -> Self
 pub struct ZenquantQuantizer
-pub fn ZenquantQuantizer::new() -> Self
-pub trait QuantizerTrait: core::marker::Send
-pub fn QuantizerTrait::build_shared_palette(&mut self, &[&[Rgba]], u16, u16, &QuantizeConfig, &dyn enough::Stop) -> Result<alloc::vec::Vec<u8>>
-pub fn QuantizerTrait::quantize_frame(&mut self, &[Rgba], u16, u16, core::option::Option<&[Rgba]>, &QuantizeConfig) -> Result<QuantizedFrame>
-pub fn QuantizerTrait::quantize_frame_with_palette(&mut self, &[Rgba], u16, u16, core::option::Option<&[Rgba]>, &QuantizeConfig) -> Result<QuantizedFrame>
-pub fn QuantizerTrait::quantize_frame_with_palette_with_stop(&mut self, &[Rgba], u16, u16, core::option::Option<&[Rgba]>, &QuantizeConfig, &dyn enough::Stop) -> Result<QuantizedFrame>
-pub fn QuantizerTrait::quantize_frame_with_stop(&mut self, &[Rgba], u16, u16, core::option::Option<&[Rgba]>, &QuantizeConfig, &dyn enough::Stop) -> Result<QuantizedFrame>
-pub fn QuantizerTrait::reset(&mut self)
-pub fn decode_gif(&[u8], Limits, &dyn enough::Stop) -> Result<(Metadata, alloc::vec::Vec<ComposedFrame>, Stats)>
-pub fn encode_gif(alloc::vec::Vec<FrameInput>, u16, u16, EncoderConfig, Limits, &dyn enough::Stop) -> Result<alloc::vec::Vec<u8>>
-pub fn encode_gif_shared_palette(alloc::vec::Vec<FrameInput>, u16, u16, EncoderConfig, Limits, &dyn enough::Stop) -> Result<alloc::vec::Vec<u8>>
-pub fn encode_gif_with_quantizer<Q: QuantizerTrait>(alloc::vec::Vec<FrameInput>, u16, u16, EncoderConfig, Limits, &dyn enough::Stop, Q) -> Result<alloc::vec::Vec<u8>>
-pub fn tracked_vec_filled<T: core::clone::Clone>(usize, T, &Stats, &Limits) -> Result<alloc::vec::Vec<T>>
-pub fn tracked_vec_with_capacity<T>(usize, &Stats, &Limits) -> Result<alloc::vec::Vec<T>>
+pub const fn ZenquantQuantizer::new() -> Self
+pub fn ZenquantQuantizer::with_max_colors(self, u16) -> Self
+pub const fn ZenquantQuantizer::with_sample_cap(self, core::option::Option<usize>) -> Self
+pub trait Quantizer: core::marker::Send + core::marker::Sync
+pub fn Quantizer::build_shared_palette(&self, &[zenpixels::pixel::view::PixelView<'_>], &QuantizeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<alloc::boxed::Box<dyn SharedPaletteRemapper>>
+pub fn Quantizer::name(&self) -> &str
+pub fn Quantizer::quantize(&self, zenpixels::pixel::view::PixelView<'_>, &QuantizeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<QuantizedFrame>
+pub fn Quantizer::quantize_with_background(&self, zenpixels::pixel::view::PixelView<'_>, core::option::Option<zenpixels::pixel::view::PixelView<'_>>, &QuantizeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<QuantizedFrame>
+pub trait SharedPaletteRemapper: core::marker::Send
+pub fn SharedPaletteRemapper::palette(&self) -> PaletteRef<'_>
+pub fn SharedPaletteRemapper::remap(&mut self, zenpixels::pixel::view::PixelView<'_>, core::option::Option<zenpixels::pixel::view::PixelView<'_>>, &QuantizeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<QuantizedFrame>
+pub fn SharedPaletteRemapper::reset_temporal(&mut self)
+pub fn SharedPaletteRemapper::transparent_index(&self) -> core::option::Option<u8>
+pub fn decode_gif(&[u8]) -> Result<GifDecodeOutput>
+pub fn decode_gif_with(&[u8], &GifDecoderConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<GifDecodeOutput>
+pub fn encode_gif(&[FrameInput<'_>]) -> Result<EncodedGif>
+pub fn encode_raw_gif(&RawEncoderConfig, &[RawFrameRef<'_>], core::option::Option<&dyn how_far::pulse::Pulse>) -> Result<EncodedGif>
 pub type DecodeError = GifError
+pub type DecoderConfig = GifDecoderConfig
 pub type EncodeError = GifError
+pub type EncoderConfig = GifEncoderConfig
 pub type Result<T> = core::result::Result<T, whereat::at::At<GifError>>
 
-## trait impls (53 types)
+## trait impls (50 types)
 
-ComposedFrame: Clone, Debug, Forget, Move
-DecodeEvent: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
-Decoder<'a, R>: Forget, Move
-DisposalMethod: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-EncodeRequest<'a>: Forget, Move
-Encoder<'a>: Forget, Move
-EncoderConfig: Clone, Debug, Forget, From<&sweep::SweepVariant>, Move
-FrameBounds: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-FrameInput: Clone, Debug, Forget, Move
-FrameIterator<'_, R>: Iterator
-FrameIterator<'a, R>: Forget, Move
-GifAnimationFrameDecoder: Forget, Move, zencodec::traits::decoder::AnimationFrameDecoder
-GifAnimationFrameEncoder: Forget, Move, zencodec::traits::encoder::AnimationFrameEncoder
-GifCustomParams: Clone, Debug, Default, Eq, Forget, Move, PartialEq, zencodec::operating_point::CustomCodecParams
-GifDecodeJob: Forget, Move, zencodec::traits::decoding::DecodeJob<'a>
+ComposedFrame: Clone, Debug
+ComposedFrameRef<'a>: Clone, Debug
+DecodeEvent: Clone, Copy, Debug, Eq, PartialEq
+DisposalMethod: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+EncodedGif: AsRef<[u8]>, Clone, Debug
+EncodedGifInfo: Clone, Debug, Eq, PartialEq
+Encoder: Debug
+FrameBounds: Clone, Copy, Debug, Default, Eq, PartialEq
+FrameInput<'_>: Debug
+FrameInput<'a>: Clone
+FrameIterator<R>: Iterator
+FrameStep: Clone, Copy, Debug, Eq, PartialEq
+GifAnimationFrameDecoder: zencodec::traits::decoder::AnimationFrameDecoder
+GifAnimationFrameEncoder: zencodec::traits::encoder::AnimationFrameEncoder
+GifCustomParams: Clone, Debug, Default, Eq, PartialEq, zencodec::operating_point::CustomCodecParams
+GifDecodeJob: zencodec::traits::decoding::DecodeJob<'a>
+GifDecodeOutput: Clone, Debug
 GifDecoder<'_>: zencodec::traits::decoder::Decode
-GifDecoder<'a>: Forget, Move
-GifDecoderConfig: Clone, Debug, Default, Forget, Move, zencodec::traits::decoding::DecoderConfig
-GifEncodeJob: Forget, Move, zencodec::traits::encoding::EncodeJob
-GifEncoder: Forget, Move, zencodec::traits::encoder::Encoder
-GifEncoderConfig: Clone, Debug, Default, Forget, Move, zencodec::traits::encoding::EncoderConfig
-GifError: Debug, Display, Error, Forget, From<core::io::error::Error>, From<enough::reason::StopReason>, From<zencodec::capabilities::UnsupportedOperation>, Move, zencodec::error::CategorizedError
-IncrementalDecoder<'a>: Forget, Move
-Limits: Clone, Debug, Default, Forget, Move
-Metadata: Clone, Debug, Default, Forget, Move
-Palette: Clone, Debug, Default, Forget, Move
-PaletteStrategy: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-QuantizeConfig: Clone, Debug, Default, Forget, Move
-QuantizedFrame: Clone, Debug, Forget, Move
-Quantizer: Clone, Debug, Default, Forget, Move
-QuantizerBackend: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-RawFrame: Clone, Debug, Forget, Move
-Repeat: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-Rgba: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq, bytemuck::pod::Pod, bytemuck::zeroable::Zeroable
-Screen: Forget, Move
-ScreenBuilder: Forget, Move
-Stats: Debug, Default, Forget, Move
-StatsSnapshot: Clone, Copy, Debug, Display, Eq, Forget, Move, PartialEq
-TrackedAlloc<'_>: Drop
-TrackedAlloc<'a>: Forget, Move
-ZenquantQuantizer: Default, Forget, Move, QuantizerTrait
-detect::FormatSuggestion: Clone, Debug, Eq, Forget, Move, PartialEq
-detect::GifProbe: Clone, Debug, Forget, Move, zencodec::detect::SourceEncodingDetails
-detect::ProbeError: Clone, Debug, Display, Eq, Error, Forget, Move, PartialEq, zencodec::error::CategorizedError
-heuristics::DecodeEstimate: Clone, Copy, Debug, Forget, Move
-heuristics::EncodeEstimate: Clone, Copy, Debug, Forget, Move
-heuristics::QuantizerType: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-sweep::QualityGrid: Clone, Debug, Forget, Move
-sweep::SweepAxes: Clone, Debug, Forget, Move
-sweep::SweepCell: Clone, Debug, Forget, Move
-sweep::SweepPlan: Clone, Debug, Forget, Move
-sweep::SweepVariant: Clone, Debug, Forget, Move
+GifDecoderConfig: Clone, Debug, Default, zencodec::traits::decoding::DecoderConfig
+GifEncodeJob: zencodec::traits::encoding::EncodeJob
+GifEncoder: zencodec::traits::encoder::Encoder
+GifEncoderConfig: Clone, Debug, Default, From<&sweep::SweepVariant>, zencodec::traits::encoding::EncoderConfig
+GifError: Debug, Display, Error, From<enough::reason::StopReason>, From<std::io::error::Error>, From<zencodec::capabilities::UnsupportedOperation>, zencodec::error::CategorizedError
+GifStreamingDecoder: zencodec::traits::decoder::StreamingDecode
+Limits: Clone, Debug, Default
+Metadata: Clone, Debug, Default
+Palette: Clone, Debug, Eq, Hash, PartialEq
+PaletteRef<'a>: Clone, Copy, Debug, Eq, Hash, PartialEq
+PushOutcome: Clone, Copy, Debug, Eq, PartialEq
+QuantizeConfig: Clone, Debug, Default
+QuantizedFrame: Clone, Debug
+QuantizerBackend: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+RawEncoder: Debug
+RawEncoderConfig: Clone, Debug
+RawFrame: Clone, Debug
+RawFrameRef<'a>: Clone, Copy, Debug
+Repeat: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+Rgba: Clone, Copy, Debug, Default, Eq, PartialEq, bytemuck::pod::Pod, bytemuck::zeroable::Zeroable
+ZenquantQuantizer: Clone, Debug, Default, Quantizer
+detect::FormatSuggestion: Clone, Debug, Eq, PartialEq
+detect::GifProbe: Clone, Debug, zencodec::detect::SourceEncodingDetails
+detect::ProbeError: Clone, Debug, Display, Eq, Error, PartialEq, zencodec::error::CategorizedError
+heuristics::DecodeEstimate: Clone, Copy, Debug
+heuristics::EncodeEstimate: Clone, Copy, Debug
+sweep::QualityGrid: Clone, Debug
+sweep::SweepAxes: Clone, Debug
+sweep::SweepCell: Clone, Debug
+sweep::SweepPlan: Clone, Debug
+sweep::SweepVariant: Clone, Debug
 whereat::at::At<zencodec::error::CodecError>: From<GifError>
 
 ## auto traits
 
-37 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-Decoder<'a, R>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+36 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+ComposedFrame: !RefUnwindSafe !UnwindSafe
+ComposedFrameRef<'a>: !RefUnwindSafe !UnwindSafe
+DecodeRequest<'a>: !RefUnwindSafe !UnwindSafe
+Decoder<R>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 EncodeRequest<'a>: !RefUnwindSafe !UnwindSafe
-Encoder<'a>: !Freeze !RefUnwindSafe !Sync !UnwindSafe
-FrameIterator<'a, R>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+Encoder: !Freeze !RefUnwindSafe !Sync !UnwindSafe
+FrameInput<'a>: !RefUnwindSafe !UnwindSafe
+FrameIterator<R>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 GifAnimationFrameDecoder: !Freeze !RefUnwindSafe !Sync !UnwindSafe
 GifAnimationFrameEncoder: !Freeze !RefUnwindSafe !Sync !UnwindSafe
 GifDecodeJob: !RefUnwindSafe !UnwindSafe
+GifDecodeOutput: !RefUnwindSafe !UnwindSafe
 GifDecoder<'a>: !RefUnwindSafe !UnwindSafe
 GifEncodeJob: !RefUnwindSafe !UnwindSafe
 GifEncoder: !RefUnwindSafe !UnwindSafe
-IncrementalDecoder<'a>: !Freeze !RefUnwindSafe !Sync !UnwindSafe
-Stats: !Freeze
+GifStreamingDecoder: !RefUnwindSafe !UnwindSafe
+IncrementalDecoder: !Freeze !RefUnwindSafe !Sync !UnwindSafe
+Screen: !Freeze

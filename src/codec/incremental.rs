@@ -1,6 +1,5 @@
 //! Drive the byte-fed core through zencodec's still-image sink protocol.
 
-use alloc::sync::Arc;
 use whereat::At;
 use zencodec::decode::{
     BatchMeta, DecodeRowSink, Event, IncrementalDecode, Input, InputRequest, MetadataUpdate,
@@ -11,10 +10,12 @@ use zenpixels::PixelFormat;
 
 use crate::{DecodeEvent, GifError, IncrementalDecoder, Limits};
 
-use super::{GifPreferences, convert_decoded_format, orient_pixel_buf};
+use super::decode::{GifPreferences, convert_decoded_format};
+use super::orient_pixel_buf;
 
 pub(super) struct IncrementalGif {
-    decoder: IncrementalDecoder<'static>,
+    decoder: IncrementalDecoder,
+    job_pulse: SharedPulse,
     preferences: GifPreferences,
     orientation: zencodec::Orientation,
     info: Option<ImageInfo>,
@@ -33,7 +34,8 @@ impl IncrementalGif {
     ) -> Self {
         let max_file_size = limits.max_file_size;
         Self {
-            decoder: IncrementalDecoder::with_owned_stop(limits, Arc::new(pulse)),
+            decoder: IncrementalDecoder::new(limits),
+            job_pulse: pulse,
             preferences: GifPreferences::new(preferred),
             orientation,
             info: None,
@@ -55,9 +57,10 @@ impl IncrementalDecode for IncrementalGif {
         pulse: Option<&dyn Pulse>,
     ) -> core::result::Result<Progress, StepError<Self::Error>> {
         self.need = None;
-        if let Some(pulse) = pulse {
-            pulse.check()?;
-        }
+        let stop = crate::stop::AnimationStops(&self.job_pulse, &pulse);
+        let combined = how_far::StopOnly::borrowed(&stop);
+        enough::Stop::check(&stop).map_err(StepError::Cancelled)?;
+
         if let Some(info) = &self.output {
             sink.finish().map_err(StepError::Sink)?;
             return Ok(Progress::new(0, Event::Done(info.clone())));
@@ -73,29 +76,26 @@ impl IncrementalDecode for IncrementalGif {
             self.need = Some(InputRequest::at_least(self.offset, 1));
             return Ok(Progress::need(0));
         }
-        let (consumed, event) = self
+        let outcome = self
             .decoder
-            .push_with_stop(input.bytes, pulse.map(|pulse| pulse as &dyn enough::Stop))
+            .push(input.bytes, Some(&combined))
             .map_err(step_error)?;
+        let consumed = outcome.consumed();
         self.offset += consumed as u64;
-        let event = match event {
+        let event = match outcome.event() {
             DecodeEvent::Header => {
                 let metadata = self.decoder.metadata().expect("GIF header event");
                 let (w, h) = self
                     .orientation
-                    .output_dimensions(u32::from(metadata.width), u32::from(metadata.height));
+                    .output_dimensions(u32::from(metadata.width()), u32::from(metadata.height()));
                 self.info = Some(ImageInfo::new(w, h, ImageFormat::Gif).with_alpha(true));
                 Event::Metadata(MetadataUpdate::HeaderReady)
             }
             DecodeEvent::Frame { .. } => {
                 let target = self.preferences.for_canvas(self.decoder.pixels());
                 let pixels = convert_decoded_format(self.decoder.take_canvas(), target);
-                let stop: &dyn enough::Stop = match pulse {
-                    Some(p) => p,
-                    None => &enough::Unstoppable,
-                };
                 let pixels =
-                    orient_pixel_buf(pixels, self.orientation, stop).map_err(StepError::Codec)?;
+                    orient_pixel_buf(pixels, self.orientation, &stop).map_err(StepError::Codec)?;
                 let (w, h) = (pixels.width(), pixels.height());
                 let format = pixels.as_view().format().clone();
                 let meta = BatchMeta::final_rows(0);

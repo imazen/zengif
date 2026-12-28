@@ -54,6 +54,8 @@ pub enum DecodingError {
     UnexpectedEof,
     /// Error encountered while decoding an LZW stream.
     LzwError(LzwError),
+    /// Invalid LZW minimum code size (outside 1..=11).
+    InvalidMinCodeSize(u8),
     /// Returned if the image is found to be malformed.
     Format(DecodingFormatError),
     /// Image truncated. The unfilled output buffer has been zeroed and is safe to use.
@@ -83,6 +85,7 @@ impl fmt::Display for DecodingError {
             Self::UnexpectedEof => fmt.write_str("Unexpected End of File"),
             Self::Truncated => fmt.write_str("Image truncated"),
             Self::LzwError(ref err) => err.fmt(fmt),
+            Self::InvalidMinCodeSize(v) => write!(fmt, "invalid minimal code size: {v}"),
             Self::Format(ref d) => d.fmt(fmt),
             #[cfg(feature = "std")]
             Self::Io(ref err) => err.fmt(fmt),
@@ -103,6 +106,7 @@ impl error::Error for DecodingError {
             Self::LzwError(ref err) => Some(err),
             #[cfg(not(feature = "std"))]
             Self::LzwError(_) => None,
+            Self::InvalidMinCodeSize(_) => None,
             Self::Format(ref err) => Some(err),
             #[cfg(feature = "std")]
             Self::Io(ref err) => Some(err),
@@ -213,7 +217,7 @@ impl LzwReader {
         // LZW spec: max 12 bits per code. This check helps catch confusion
         // between LZW-compressed buffers and raw pixel data
         if min_code_size > 11 || min_code_size < 1 {
-            return Err(DecodingError::format("invalid minimal code size"));
+            return Err(DecodingError::InvalidMinCodeSize(min_code_size));
         }
         Ok(())
     }

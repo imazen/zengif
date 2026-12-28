@@ -14,10 +14,9 @@ use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use enough::Unstoppable;
-#[cfg(any(feature = "imagequant", feature = "quantizr", feature = "color_quant"))]
-use zengif::EncoderConfig;
 use zengif::{Decoder, FrameInput, Limits, Rgba};
+#[cfg(any(feature = "imagequant", feature = "quantizr", feature = "color_quant"))]
+use zengif::{EncodeRequest, EncoderConfig};
 
 #[cfg(feature = "color_quant")]
 use zengif::ColorQuantQuantizer;
@@ -191,8 +190,8 @@ fn measure_decode(width: u32, height: u32, frame_count: u32, gif_data: &[u8]) ->
 
     let start = Instant::now();
     let cursor = std::io::Cursor::new(gif_data);
-    let mut decoder = Decoder::new(cursor, Limits::default(), &Unstoppable).unwrap();
-    let _frames = decoder.decode_all().unwrap();
+    let mut decoder = Decoder::new(cursor, Limits::default(), None).unwrap();
+    let _frames = decoder.decode_all(None).unwrap();
     let elapsed = start.elapsed();
 
     let peak = ALLOCATOR.peak();
@@ -223,25 +222,19 @@ fn measure_encode_imagequant(
     width: u32,
     height: u32,
     frame_count: u32,
-    frames: Vec<FrameInput>,
+    frames: &[FrameInput<'_>],
 ) -> Measurement {
     let pixels = (width as u64) * (height as u64) * (frame_count as u64);
 
     ALLOCATOR.reset();
 
     let start = Instant::now();
-    let config = EncoderConfig::new().dithering(0.5);
+    let config = EncoderConfig::new().with_dithering(0.5);
     let quantizer = ImagequantQuantizer::new();
-    let _output = zengif::encode_gif_with_quantizer(
-        frames,
-        width.try_into().unwrap(),
-        height.try_into().unwrap(),
-        config,
-        Limits::default(),
-        &Unstoppable,
-        quantizer,
-    )
-    .unwrap();
+    let _output = EncodeRequest::new(&config)
+        .with_quantizer(&quantizer)
+        .encode_frames(frames)
+        .unwrap();
     let elapsed = start.elapsed();
 
     let peak = ALLOCATOR.peak();
@@ -272,25 +265,19 @@ fn measure_encode_quantizr(
     width: u32,
     height: u32,
     frame_count: u32,
-    frames: Vec<FrameInput>,
+    frames: &[FrameInput<'_>],
 ) -> Measurement {
     let pixels = (width as u64) * (height as u64) * (frame_count as u64);
 
     ALLOCATOR.reset();
 
     let start = Instant::now();
-    let config = EncoderConfig::new().dithering(0.5);
+    let config = EncoderConfig::new().with_dithering(0.5);
     let quantizer = QuantizrQuantizer::new();
-    let _output = zengif::encode_gif_with_quantizer(
-        frames,
-        width.try_into().unwrap(),
-        height.try_into().unwrap(),
-        config,
-        Limits::default(),
-        &Unstoppable,
-        quantizer,
-    )
-    .unwrap();
+    let _output = EncodeRequest::new(&config)
+        .with_quantizer(&quantizer)
+        .encode_frames(frames)
+        .unwrap();
     let elapsed = start.elapsed();
 
     let peak = ALLOCATOR.peak();
@@ -321,25 +308,19 @@ fn measure_encode_color_quant(
     width: u32,
     height: u32,
     frame_count: u32,
-    frames: Vec<FrameInput>,
+    frames: &[FrameInput<'_>],
 ) -> Measurement {
     let pixels = (width as u64) * (height as u64) * (frame_count as u64);
 
     ALLOCATOR.reset();
 
     let start = Instant::now();
-    let config = EncoderConfig::new().dithering(0.5);
+    let config = EncoderConfig::new().with_dithering(0.5);
     let quantizer = ColorQuantQuantizer::new();
-    let _output = zengif::encode_gif_with_quantizer(
-        frames,
-        width.try_into().unwrap(),
-        height.try_into().unwrap(),
-        config,
-        Limits::default(),
-        &Unstoppable,
-        quantizer,
-    )
-    .unwrap();
+    let _output = EncodeRequest::new(&config)
+        .with_quantizer(&quantizer)
+        .encode_frames(frames)
+        .unwrap();
     let elapsed = start.elapsed();
 
     let peak = ALLOCATOR.peak();
@@ -407,27 +388,24 @@ fn main() {
     println!("Preparing test data...");
     for &(width, height, frame_count) in &test_configs {
         #[allow(unused_variables)]
-        let frames: Vec<FrameInput> = (0..frame_count)
-            .map(|i| {
-                let px = generate_photo_like(width, height, i);
-                FrameInput::new(width as u16, height as u16, 10, px)
-            })
+        let raw_frames: Vec<Vec<Rgba>> = (0..frame_count)
+            .map(|i| generate_photo_like(width, height, i))
+            .collect();
+        #[allow(unused_variables)]
+        let frames: Vec<FrameInput<'_>> = raw_frames
+            .iter()
+            .map(|px| FrameInput::from_rgba(width as u16, height as u16, 10, px).unwrap())
             .collect();
 
         #[cfg(feature = "imagequant")]
         {
             let config = EncoderConfig::new();
             let quantizer = ImagequantQuantizer::new();
-            let gif_data = zengif::encode_gif_with_quantizer(
-                frames.clone(),
-                width.try_into().unwrap(),
-                height.try_into().unwrap(),
-                config,
-                Limits::default(),
-                &Unstoppable,
-                quantizer,
-            )
-            .unwrap();
+            let gif_data = EncodeRequest::new(&config)
+                .with_quantizer(&quantizer)
+                .encode_frames(&frames)
+                .unwrap()
+                .into_vec();
             test_gifs.push(((width, height, frame_count), gif_data));
         }
     }
@@ -455,13 +433,14 @@ fn main() {
         println!("{}", "=".repeat(110));
 
         for &(width, height, frame_count) in &test_configs {
-            let frames: Vec<FrameInput> = (0..frame_count)
-                .map(|i| {
-                    let px = generate_photo_like(width, height, i);
-                    FrameInput::new(width as u16, height as u16, 10, px)
-                })
+            let raw_frames: Vec<Vec<Rgba>> = (0..frame_count)
+                .map(|i| generate_photo_like(width, height, i))
                 .collect();
-            let m = measure_encode_imagequant(width, height, frame_count, frames);
+            let frames: Vec<FrameInput<'_>> = raw_frames
+                .iter()
+                .map(|px| FrameInput::from_rgba(width as u16, height as u16, 10, px).unwrap())
+                .collect();
+            let m = measure_encode_imagequant(width, height, frame_count, &frames);
             print_measurement(&m);
         }
     }
@@ -476,13 +455,14 @@ fn main() {
         println!("{}", "=".repeat(110));
 
         for &(width, height, frame_count) in &test_configs {
-            let frames: Vec<FrameInput> = (0..frame_count)
-                .map(|i| {
-                    let px = generate_photo_like(width, height, i);
-                    FrameInput::new(width as u16, height as u16, 10, px)
-                })
+            let raw_frames: Vec<Vec<Rgba>> = (0..frame_count)
+                .map(|i| generate_photo_like(width, height, i))
                 .collect();
-            let m = measure_encode_quantizr(width, height, frame_count, frames);
+            let frames: Vec<FrameInput<'_>> = raw_frames
+                .iter()
+                .map(|px| FrameInput::from_rgba(width as u16, height as u16, 10, px).unwrap())
+                .collect();
+            let m = measure_encode_quantizr(width, height, frame_count, &frames);
             print_measurement(&m);
         }
     }
@@ -497,13 +477,14 @@ fn main() {
         println!("{}", "=".repeat(110));
 
         for &(width, height, frame_count) in &test_configs {
-            let frames: Vec<FrameInput> = (0..frame_count)
-                .map(|i| {
-                    let px = generate_photo_like(width, height, i);
-                    FrameInput::new(width as u16, height as u16, 10, px)
-                })
+            let raw_frames: Vec<Vec<Rgba>> = (0..frame_count)
+                .map(|i| generate_photo_like(width, height, i))
                 .collect();
-            let m = measure_encode_color_quant(width, height, frame_count, frames);
+            let frames: Vec<FrameInput<'_>> = raw_frames
+                .iter()
+                .map(|px| FrameInput::from_rgba(width as u16, height as u16, 10, px).unwrap())
+                .collect();
+            let m = measure_encode_color_quant(width, height, frame_count, &frames);
             print_measurement(&m);
         }
     }

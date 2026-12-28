@@ -1,12 +1,10 @@
 #![cfg(feature = "std")]
-//! Tests for cancellation support via the enough crate.
+//! Tests for cooperative cancellation via `how_far::Pulse` / `almost_enough::Stopper`.
 
 use almost_enough::{Stop, Stopper};
-use zengif::{Decoder, EncodeRequest, EncoderConfig, GifError, Limits};
-#[cfg(any(feature = "imagequant", feature = "quantizr", feature = "color_quant"))]
-use zengif::{FrameInput, Rgba};
+use how_far::StopOnly;
+use zengif::{Decoder, EncodeRequest, Encoder, EncoderConfig, FrameInput, GifError, Limits, Rgba};
 
-/// Create a minimal valid GIF.
 fn minimal_gif() -> Vec<u8> {
     vec![
         0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
@@ -31,15 +29,13 @@ fn minimal_gif() -> Vec<u8> {
 #[test]
 fn decode_with_pre_cancelled_stopper() {
     let limits = Limits::default();
-
-    // Pre-cancel the stopper
     let stop = Stopper::new();
     stop.cancel();
+    let pulse = StopOnly::borrowed(&stop);
 
     let cursor = std::io::Cursor::new(minimal_gif());
-    let result = Decoder::new(cursor, limits, &stop);
+    let result = Decoder::new(cursor, limits, Some(&pulse));
 
-    // Should fail with Cancelled
     match result {
         Ok(_) => panic!("Expected Cancelled error"),
         Err(err) => assert!(matches!(err.error(), GifError::Cancelled(_))),
@@ -48,45 +44,34 @@ fn decode_with_pre_cancelled_stopper() {
 
 #[test]
 fn decode_can_be_cancelled_between_frames() {
-    // Create a multi-frame GIF
-    // For simplicity, we'll use a stopper that's cancelled after creation
     let limits = Limits::default();
-
     let stop = Stopper::new();
     let stop_clone = stop.clone();
+    let pulse = StopOnly::borrowed(&stop);
 
     let cursor = std::io::Cursor::new(minimal_gif());
-    let mut decoder = Decoder::new(cursor, limits, &stop).unwrap();
+    let mut decoder = Decoder::new(cursor, limits, Some(&pulse)).unwrap();
 
-    // Read first frame successfully
-    let frame = decoder.next_frame().unwrap();
+    let frame = decoder.next_frame(Some(&pulse)).unwrap();
     assert!(frame.is_some());
 
-    // Now cancel
     stop_clone.cancel();
-
-    // Next operation should detect cancellation
-    // (This won't fail for a single-frame GIF that's already finished,
-    // but demonstrates the pattern)
+    let _ = decoder.next_frame(Some(&pulse));
 }
 
 #[test]
 fn encode_with_pre_cancelled_stopper() {
     let config = EncoderConfig::new();
-    let width = 2u16;
-    let height = 2u16;
-    let limits = Limits::default();
-
-    // Pre-cancel the stopper
     let stop = Stopper::new();
     stop.cancel();
+    let pulse = StopOnly::borrowed(&stop);
+    let px = [Rgba::rgb(255, 0, 0); 4];
+    let frame = FrameInput::from_rgba(2, 2, 10, &px).unwrap();
 
-    let result = EncodeRequest::new(&config, width, height)
-        .limits(&limits)
-        .stop(&stop)
-        .build();
+    let result = EncodeRequest::new(&config)
+        .with_pulse(&pulse)
+        .encode_frame(frame);
 
-    // Should fail with Cancelled
     match result {
         Ok(_) => panic!("Expected Cancelled error"),
         Err(err) => assert!(matches!(err.error(), GifError::Cancelled(_))),
@@ -94,32 +79,29 @@ fn encode_with_pre_cancelled_stopper() {
 }
 
 #[test]
-#[cfg(any(feature = "imagequant", feature = "quantizr", feature = "color_quant"))]
+#[cfg(any(
+    feature = "zenquant",
+    feature = "imagequant",
+    feature = "quantizr",
+    feature = "color_quant"
+))]
 fn encode_can_be_cancelled_between_frames() {
     let config = EncoderConfig::new();
-    let width = 2u16;
-    let height = 2u16;
-    let limits = Limits::default();
-
     let stop = Stopper::new();
     let stop_clone = stop.clone();
+    let pulse = StopOnly::borrowed(&stop);
 
-    let mut encoder = EncodeRequest::new(&config, width, height)
-        .limits(&limits)
-        .stop(&stop)
-        .build()
-        .unwrap();
+    let mut encoder = Encoder::new(2, 2, config).unwrap();
 
-    // Add first frame successfully
-    let frame = FrameInput::new(2, 2, 10, vec![Rgba::rgb(255, 0, 0); 4]);
-    encoder.add_frame(frame).unwrap();
+    let px1 = [Rgba::rgb(255, 0, 0); 4];
+    let frame = FrameInput::from_rgba(2, 2, 10, &px1).unwrap();
+    encoder.add_frame(frame, Some(&pulse)).unwrap();
 
-    // Now cancel
     stop_clone.cancel();
 
-    // Next add_frame should fail with Cancelled
-    let frame2 = FrameInput::new(2, 2, 10, vec![Rgba::rgb(0, 255, 0); 4]);
-    let result = encoder.add_frame(frame2);
+    let px2 = [Rgba::rgb(0, 255, 0); 4];
+    let frame2 = FrameInput::from_rgba(2, 2, 10, &px2).unwrap();
+    let result = encoder.add_frame(frame2, Some(&pulse));
 
     assert!(result.is_err());
     assert!(matches!(
@@ -138,10 +120,8 @@ fn stopper_clone_cancels_all() {
     assert!(!stop2.should_stop());
     assert!(!stop3.should_stop());
 
-    // Cancel via one clone
     stop2.cancel();
 
-    // All should be cancelled
     assert!(stop1.should_stop());
     assert!(stop2.should_stop());
     assert!(stop3.should_stop());

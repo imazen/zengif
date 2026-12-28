@@ -3,7 +3,7 @@
 // PixelView encoding requires one of the configured palette quantizers.
 #[cfg(any(
     feature = "zenquant",
-    feature = "quantette",
+    feature = "__quantette",
     feature = "imagequant",
     feature = "quantizr",
     feature = "color_quant"

@@ -5,19 +5,17 @@ use fast_ssim2::PixelSlice;
 use imgref::ImgVec;
 use std::fs;
 use std::path::Path;
-use zengif::{
-    Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Rgba, Unstoppable,
-};
+use zengif::{Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Rgba};
 
 fn decode_to_frames(data: &[u8]) -> Option<(u16, u16, Vec<Vec<Rgba>>)> {
     let cursor = std::io::Cursor::new(data);
-    let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).ok()?;
+    let mut decoder = Decoder::new(cursor, Limits::none(), None).ok()?;
     let metadata = decoder.metadata().clone();
     let mut frames = Vec::new();
-    while let Some(frame) = decoder.next_frame().ok()? {
-        frames.push(frame.pixels.clone());
+    while let Some(frame) = decoder.next_frame(None).ok()? {
+        frames.push(frame.as_rgba().to_vec());
     }
-    Some((metadata.width, metadata.height, frames))
+    Some((metadata.width(), metadata.height(), frames))
 }
 
 fn compute_ssim2(original: &[Rgba], encoded: &[Rgba], width: usize, height: usize) -> f64 {
@@ -46,11 +44,7 @@ fn test_hybrid_palette_quality() {
         return;
     }
 
-    // Test the problematic GIFs that showed quality loss
     let problem_gifs = ["spinner", "cat_typing"];
-
-    println!("\n=== Hybrid Palette Mode Test ===");
-    println!("Testing if palette_error_threshold fixes quality issues\n");
 
     for entry in fs::read_dir(test_dir).unwrap() {
         let path = entry.unwrap().path();
@@ -65,14 +59,11 @@ fn test_hybrid_palette_quality() {
         let w = width as usize;
         let h = height as usize;
 
-        let frame_inputs: Vec<FrameInput> = original_frames
+        let frame_inputs: Vec<FrameInput<'_>> = original_frames
             .iter()
-            .map(|pixels| FrameInput::new(width, height, 10, pixels.clone()))
+            .map(|pixels| FrameInput::from_rgba(width, height, 10, pixels).unwrap())
             .collect();
 
-        println!("=== {} ({} frames) ===\n", name, frame_inputs.len());
-
-        // Test different modes
         for (mode_name, shared, threshold) in [
             ("Per-frame only", false, None),
             ("Shared only", true, None),
@@ -80,28 +71,20 @@ fn test_hybrid_palette_quality() {
             ("Hybrid (threshold=10)", true, Some(10.0)),
             ("Hybrid (threshold=5)", true, Some(5.0)),
         ] {
-            let output = {
-                let mut config = EncoderConfig::new().repeat(Repeat::Infinite);
-                config = config.shared_palette(shared);
-                if let Some(t) = threshold {
-                    config = config.palette_error_threshold(Some(t));
-                } else if shared {
-                    config = config.palette_error_threshold(None); // Disable fallback
-                }
-                let limits = Limits::none();
-                let mut encoder = EncodeRequest::new(&config, width, height)
-                    .limits(&limits)
-                    .stop(&Unstoppable)
-                    .build()
-                    .unwrap();
-                for frame in &frame_inputs {
-                    encoder.add_frame(frame.clone()).unwrap();
-                }
-                encoder.finish().unwrap()
-            };
+            let mut config = EncoderConfig::new()
+                .with_repeat(Repeat::Infinite)
+                .with_shared_palette(shared)
+                .with_limits(Limits::none());
+            if let Some(t) = threshold {
+                config = config.with_palette_error_threshold(Some(t));
+            } else if shared {
+                config = config.with_palette_error_threshold(None);
+            }
+            let output = EncodeRequest::new(&config)
+                .encode_frames(&frame_inputs)
+                .unwrap();
 
-            // Decode and measure quality
-            let (_, _, encoded_frames) = decode_to_frames(&output).unwrap();
+            let (_, _, encoded_frames) = decode_to_frames(output.data()).unwrap();
 
             let mut scores = Vec::new();
             for i in 0..original_frames.len().min(encoded_frames.len()) {
@@ -117,11 +100,10 @@ fn test_hybrid_palette_quality() {
             println!(
                 "{:<25} {:>7}KB  avg={:>5.1}  worst={:>5.1}",
                 mode_name,
-                output.len() / 1024,
+                output.data().len() / 1024,
                 avg,
                 worst
             );
         }
-        println!();
     }
 }

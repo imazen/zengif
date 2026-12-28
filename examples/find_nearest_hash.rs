@@ -8,8 +8,7 @@
 
 use std::path::Path;
 use zengif::{
-    EncodeRequest, EncoderConfig, FrameInput, Limits, Palette, Repeat, Rgba, Unstoppable,
-    decode_gif,
+    DecodeRequest, Encoder, EncoderConfig, FrameInput, GifDecoderConfig, Limits, Palette, Repeat,
 };
 
 fn sha256(data: &[u8]) -> String {
@@ -95,51 +94,50 @@ fn cube_palette() -> Palette {
     for r in 0..4u32 {
         for g in 0..4u32 {
             for b in 0..4u32 {
-                colors.push(Rgba::rgb((r * 85) as u8, (g * 85) as u8, (b * 85) as u8));
+                colors.push([(r * 85) as u8, (g * 85) as u8, (b * 85) as u8]);
             }
         }
     }
-    Palette::from_rgba(colors)
+    Palette::new(colors).unwrap()
 }
 
 fn process(path: &Path) -> Option<String> {
     let data = std::fs::read(path).ok()?;
-    let (_meta, frames, _stats) = decode_gif(&data, Limits::none(), &Unstoppable).ok()?;
+    let cfg = GifDecoderConfig::new();
+    let no_lim = Limits::none();
+    let decoded = DecodeRequest::new(&cfg)
+        .with_limits(&no_lim)
+        .decode(&data)
+        .ok()?;
+    let frames = decoded.into_frames();
     if frames.is_empty() {
         return None;
     }
-    let width = frames[0].width;
-    let height = frames[0].height;
+    let width = frames[0].width();
+    let height = frames[0].height();
     let palette = cube_palette();
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
-    let limits = Limits::none();
-    let mut encoder = EncodeRequest::new(&config, width, height)
-        .limits(&limits)
-        .stop(&Unstoppable)
-        .build()
-        .ok()?;
+    let config = EncoderConfig::new()
+        .with_repeat(Repeat::Infinite)
+        .with_limits(Limits::none());
+    let mut encoder = Encoder::new(width, height, config).ok()?;
 
     let mut any = false;
     for frame in &frames {
-        if frame.width != width || frame.height != height {
+        if frame.width() != width || frame.height() != height {
             continue; // skip offset/cropped frames for a clean canvas-sized mapping
         }
-        let fi = FrameInput::with_palette(
-            width,
-            height,
-            frame.delay.max(1),
-            frame.pixels.clone(),
-            palette.clone(),
-        );
-        encoder.add_frame(fi).ok()?;
+        let fi = FrameInput::from_rgba(width, height, frame.delay().max(1), frame.as_rgba())
+            .ok()?
+            .with_remap_palette(palette.as_ref());
+        encoder.add_frame(fi, None).ok()?;
         any = true;
     }
     if !any {
         return None;
     }
-    let out = encoder.finish().ok()?;
-    Some(sha256(&out))
+    let out = encoder.finish(None).ok()?;
+    Some(sha256(out.data()))
 }
 
 fn main() {

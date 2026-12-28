@@ -22,7 +22,7 @@ cargo fuzz run fuzz_decode fuzz/corpus/seed/
 
 | Target | Description | Coverage Focus |
 |--------|-------------|----------------|
-| `fuzz_decode` | Full decode via `decode_gif()` | Header parsing, LZW, compositing |
+| `fuzz_decode` | Full decode via `GifDecoderConfig::decode_request()` | Header parsing, LZW, compositing |
 | `fuzz_decode_streaming` | Streaming decode via `Decoder` | Frame iteration, state machine |
 | `fuzz_roundtrip` | Encode → Decode consistency | Encoder, palette handling |
 | `fuzz_limits` | Limits enforcement with arbitrary configs | Memory bounds, dimension checks |
@@ -124,6 +124,6 @@ cargo fuzz run fuzz_decode --sanitizer memory
 cargo fuzz run fuzz_decode --sanitizer thread
 ```
 
-Since zengif has minimal unsafe code (only in `types.rs` for byte reinterpretation),
+Since zengif forbids unsafe code (`#![forbid(unsafe_code)]`),
 `--sanitizer none` is reasonable for faster iteration, but keep ASan enabled for
 thorough testing.

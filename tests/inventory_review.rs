@@ -8,7 +8,6 @@ mod common;
 use std::borrow::Cow;
 
 use common::LZW_1X1;
-use enough::Unstoppable;
 use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecoderConfig};
 use zencodec::inventory::{Disposition as D, Inventory, MetadataKind, Part, PartTag};
 use zengif::GifDecoderConfig;
@@ -44,9 +43,9 @@ fn gce(delay: u8, transparent: bool) -> Vec<u8> {
     vec![0x21, 0xF9, 4, u8::from(transparent), delay, 0, 0, 0]
 }
 
-fn native(g: &[u8]) -> (zengif::Metadata, Vec<zengif::ComposedFrame>) {
-    let (m, f, _) = zengif::decode_gif(g, zengif::Limits::none(), &Unstoppable).unwrap();
-    (m, f)
+fn native(g: &[u8]) -> zengif::GifDecodeOutput {
+    let cfg = GifDecoderConfig::new().with_limits(zengif::Limits::none());
+    zengif::decode_gif_with(g, &cfg, None).unwrap()
 }
 
 fn part_at(i: &Inventory, start: u64) -> &Part {
@@ -87,9 +86,9 @@ fn lzw_tail_is_not_image_data() {
     dirty.extend_from_slice(&[0x00, 0x3B]);
 
     // Same pixels with and without the tail.
-    let (_, a) = native(&clean);
-    let (_, b) = native(&dirty);
-    assert_eq!(a[0].pixels, b[0].pixels);
+    let a = native(&clean);
+    let b = native(&dirty);
+    assert_eq!(a.frames()[0].as_rgba(), b.frames()[0].as_rgba());
 
     let i = inv(&dirty);
     let holder = leaf_at(&i, find(&dirty, secret));
@@ -134,7 +133,7 @@ fn data_after_the_pixel_count_is_not_image_data() {
     g.push(secret.len() as u8);
     g.extend_from_slice(secret);
     g.extend_from_slice(&[0x00, 0x3B]);
-    assert_eq!(native(&g).1.len(), 1);
+    assert_eq!(native(&g).frames().len(), 1);
     let i = inv(&g);
     assert!(
         !leaf_at(&i, find(&g, secret)).disposition().is_consumed(),
@@ -185,11 +184,11 @@ fn extra_subblocks_in_consumed_extensions_are_dropped() {
         g
     };
     let (clean, dirty) = (build(false), build(true));
-    let (mc, fc) = native(&clean);
-    let (md, fd) = native(&dirty);
-    assert_eq!(mc.repeat, md.repeat);
-    for (x, y) in fc.iter().zip(&fd) {
-        assert_eq!((x.delay, &x.pixels), (y.delay, &y.pixels));
+    let c_out = native(&clean);
+    let d_out = native(&dirty);
+    assert_eq!(c_out.metadata().repeat(), d_out.metadata().repeat());
+    for (x, y) in c_out.frames().iter().zip(d_out.frames()) {
+        assert_eq!((x.delay(), x.as_rgba()), (y.delay(), y.as_rgba()));
     }
     let i = inv(&dirty);
     let first = find(&dirty, secret);
@@ -227,8 +226,8 @@ fn overwritten_gce_is_dropped() {
     g.extend(gce(9, false));
     frame(&mut g, 1);
     g.push(0x3B);
-    let (_, f) = native(&g);
-    assert_eq!((f[0].delay, f[1].delay), (7, 9));
+    let out = native(&g);
+    assert_eq!((out.frames()[0].delay(), out.frames()[1].delay()), (7, 9));
     let first = (13 + 6 + 19) as u64;
     let i = inv(&g);
     assert_eq!(part_at(&i, first).disposition(), D::Dropped, "{i}");
@@ -256,8 +255,8 @@ fn overwritten_netscape_is_dropped() {
     frame(&mut g, 0);
     frame(&mut g, 1);
     g.push(0x3B);
-    let (m, _) = native(&g);
-    assert_eq!(m.repeat, zengif::Repeat::Count(7));
+    let out = native(&g);
+    assert_eq!(out.metadata().repeat(), zengif::Repeat::Count(7));
     let i = inv(&g);
     assert_eq!(part_at(&i, 19).disposition(), D::Dropped, "{i}");
     assert_eq!(part_at(&i, 19 + 19).disposition(), ANIM, "{i}");
@@ -306,9 +305,12 @@ fn bytes_probe_reads_differently_are_malformed_not_unknown() {
     frame(&mut g, 0);
     frame(&mut g, 1);
     g.push(0x3B);
-    assert_eq!(native(&g).1.len(), 2);
+    assert_eq!(native(&g).frames().len(), 2);
     assert_eq!(zengif::detect::probe(&g).unwrap().frame_count, 2);
-    assert_eq!(zengif::detect::probe(&g).unwrap().repeat, None);
+    assert_eq!(
+        zengif::detect::probe(&g).unwrap().repeat,
+        zengif::Repeat::Once
+    );
     let i = inv(&g);
     let p = part_at(&i, stray as u64);
     assert_eq!(*p.tag(), PartTag::Code(0));
@@ -338,7 +340,10 @@ fn unused_global_table_is_dropped() {
     a.push(0x3B);
     let mut b = a.clone();
     b[13..19].copy_from_slice(b"SECRET");
-    assert_eq!(native(&a).1[0].pixels, native(&b).1[0].pixels);
+    assert_eq!(
+        native(&a).frames()[0].as_rgba(),
+        native(&b).frames()[0].as_rgba()
+    );
     assert_eq!(part_at(&inv(&b), 13).disposition(), D::Dropped);
     // A frame without a local table reads it.
     let mut c = header(1);

@@ -7,7 +7,7 @@ use std::collections::hash_map::DefaultHasher;
 
 use crate::QuantizerBackend;
 #[cfg(feature = "std")]
-use crate::{EncoderConfig, Repeat};
+use crate::{GifEncoderConfig, Repeat};
 
 pub(crate) fn normalized_float_bits(value: f32) -> u32 {
     if value == 0.0 { 0 } else { value.to_bits() }
@@ -18,15 +18,9 @@ pub(crate) fn quantizer_uses_dithering(backend: QuantizerBackend) -> bool {
 }
 
 /// Hash settings after backend selection and image-dependent effort resolution.
-///
-/// The caller compares points for the same input and job. Canvas geometry,
-/// pixel format, frame timing, and job limits belong to that scope. Resource
-/// scheduling and the portable decode aliases select no GIF bitstream tools.
-/// Keep frame-difference tolerance whenever transparency optimization is
-/// enabled so this digest also works for native configs reused for animation.
 #[cfg(feature = "std")]
 pub(crate) fn resolved_fingerprint(
-    config: &EncoderConfig,
+    config: &GifEncoderConfig,
     backend: Option<QuantizerBackend>,
 ) -> u64 {
     let mut hash = DefaultHasher::new();
@@ -36,29 +30,23 @@ pub(crate) fn resolved_fingerprint(
         Repeat::Infinite => None,
     }
     .hash(&mut hash);
-    // Only RGB reaches the global table. Keep the presence of an explicit
-    // table: it also affects when the native encoder initializes its writer.
-    config.global_palette.as_ref().map(Vec::len).hash(&mut hash);
-    if let Some(palette) = &config.global_palette {
-        for color in palette {
-            [color.r, color.g, color.b].hash(&mut hash);
-        }
-    }
+    config.global_palette.hash(&mut hash);
+    config.background_color_index.hash(&mut hash);
+    config.pixel_aspect_ratio.hash(&mut hash);
+    config.comments.hash(&mut hash);
     config.use_transparency.hash(&mut hash);
     if config.use_transparency {
         config.lossy_tolerance.hash(&mut hash);
     }
-    backend.map(|backend| backend as u8).hash(&mut hash);
+    backend.map(|b| b as u8).hash(&mut hash);
     #[cfg(any(
         feature = "zenquant",
-        feature = "quantette",
+        feature = "__quantette",
         feature = "imagequant",
         feature = "quantizr",
         feature = "color_quant"
     ))]
     {
-        // Hash the quality controls the backend actually reads. All backends
-        // also share the native q100 exact-grayscale path when enabled.
         let quality = config.quality;
         config.allows_exact_gray().hash(&mut hash);
         match backend {
@@ -67,8 +55,6 @@ pub(crate) fn resolved_fingerprint(
                 let preset = crate::quantize::zenquant_quality(quality);
                 (preset as u8).hash(&mut hash);
                 config.zenquant_max_colors.hash(&mut hash);
-                // Fast uses histogram-only refinement. The sample cap applies
-                // to the pixel k-means passes in Balanced and Best.
                 if preset != zenquant::Quality::Fast {
                     config
                         .zenquant_sample_cap

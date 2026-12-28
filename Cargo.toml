@@ -34,9 +34,9 @@ __expert = ["std"]
 
 # Color quantization backends (choose one or more)
 # zenquant: Best perceptual quality (butteraugli/SSIMULACRA2), AGPL-3.0 or commercial
-zenquant = ["dep:zenquant", "dep:num-traits"]
-# quantette: Oklab k-means, high quality, fast, MIT/Apache-2.0
-quantette = ["std", "dep:quantette"]
+zenquant = ["dep:zenquant"]
+# __quantette: Oklab k-means, internal/experimental due to upstream bugs
+__quantette = ["std", "dep:quantette"]
 # quantizr: Fast, MIT licensed
 quantizr = ["std", "dep:quantizr"]
 # imagequant: Good compression (smallest files), GPL-3.0-or-later licensed
@@ -55,8 +55,9 @@ weezl = { version = "0.2.1", default-features = false, features = ["alloc"] }
 # Error tracing for production debugging (no_std compatible)
 whereat = { version = "0.1.5", default-features = false }
 
-# Cooperative cancellation (no_std compatible)
+# Cooperative cancellation & progress (no_std compatible)
 enough = { version = "0.4.5", default-features = false }
+how-far = { version = "0.1.0", default-features = false }
 
 # Safe transmutes for pixel data (no_std compatible)
 bytemuck = { version = "1.25.2", features = ["derive", "extern_crate_alloc"] }
@@ -78,8 +79,6 @@ garb = { version = "0.3.0", default-features = false }
 imagequant = { version = "4.4.1", optional = true }
 quantizr = { version = "1.4.3", optional = true }
 zenquant = { git = "https://github.com/imazen/zenquant.git", rev = "e909d9e70191219116e6b8ad86bfa5d652c78b7e", optional = true, default-features = false }
-# Square root for shared-palette error measurement on alloc-only builds.
-num-traits = { version = "0.2.19", optional = true, default-features = false, features = ["libm"] }
 quantette = { version = "0.6.0", optional = true, default-features = false, features = ["kmeans", "std"] }
 color_quant = { version = "2.0.0", optional = true }
 

@@ -37,8 +37,8 @@ use std::collections::BTreeMap;
 use zencodec::encode::{EncodeParams, EncodeParamsError, EncoderConfig as _};
 use zencodec::estimate::ImageCharacteristics;
 
-use crate::encode::{EncoderConfig, quantizer_uses_dithering, resolved_fingerprint};
-use crate::quantize::{Quantizer, QuantizerBackend};
+use crate::encode::{GifEncoderConfig, quantizer_uses_dithering, resolved_fingerprint};
+use crate::quantize::QuantizerBackend;
 
 /// One still-image encode variant with its resolved quality.
 #[derive(Clone, Debug)]
@@ -71,41 +71,19 @@ impl SweepVariant {
     /// and `variant_from_cell_id` gate every sweep path; constructing a
     /// `SweepVariant` for an uncompiled backend by hand is a caller bug.
     #[must_use]
-    pub fn build(&self) -> EncoderConfig {
-        let quantizer = match self.backend {
-            #[cfg(feature = "zenquant")]
-            QuantizerBackend::Zenquant => Quantizer::Zenquant {
-                dithering: self.dithering,
-            },
-            #[cfg(feature = "quantette")]
-            QuantizerBackend::Quantette => Quantizer::Quantette {
-                dithering: self.dithering,
-            },
-            #[cfg(feature = "quantizr")]
-            QuantizerBackend::Quantizr => Quantizer::Quantizr {
-                dithering: self.dithering,
-            },
-            #[cfg(feature = "imagequant")]
-            QuantizerBackend::Imagequant => Quantizer::Imagequant {
-                quality: self.quality,
-                dithering: self.dithering,
-            },
-            #[cfg(feature = "color_quant")]
-            QuantizerBackend::ColorQuant => Quantizer::ColorQuant { sample_factor: 10 },
-            #[allow(unreachable_patterns)]
-            other => unreachable!(
-                "backend {other:?} is not compiled into this build;                  compiled_backends()/variant_from_cell_id gate sweep paths"
-            ),
-        };
-        EncoderConfig {
-            quality: self.quality,
-            dithering: self.dithering,
-            quantizer: Some(quantizer),
-            shared_palette: false,
-            lossy_tolerance: 0,
-            use_transparency: false,
-            ..EncoderConfig::new()
-        }
+    pub fn build(&self) -> GifEncoderConfig {
+        assert!(
+            self.backend.is_available(),
+            "backend {:?} is not compiled into this build; compiled_backends()/variant_from_cell_id gate sweep paths",
+            self.backend
+        );
+        GifEncoderConfig::new()
+            .with_quality(self.quality)
+            .with_dithering(self.dithering)
+            .with_quantizer(self.backend)
+            .with_shared_palette(false)
+            .with_lossy_tolerance(0)
+            .with_transparency(false)
     }
 
     /// Resolve standard and GIF-specific parameters over this variant.
@@ -116,10 +94,8 @@ impl SweepVariant {
         &self,
         params: &EncodeParams,
         image: &ImageCharacteristics,
-    ) -> Result<EncoderConfig, EncodeParamsError> {
-        let mut config = crate::GifEncoderConfig::new();
-        *config.inner_mut() = self.build();
-        let config = config.try_with_params(params)?;
+    ) -> Result<GifEncoderConfig, EncodeParamsError> {
+        let config = self.build().try_with_params(params)?;
         Ok(config.encoder_settings(Some(image))?.into_owned())
     }
 
@@ -129,10 +105,10 @@ impl SweepVariant {
     /// selection. [`fingerprint`] reflects the backend the series selects.
     #[cfg(feature = "__expert")]
     #[must_use]
-    pub fn build_with_internal_params(&self, params: crate::InternalParams) -> EncoderConfig {
+    pub fn build_with_internal_params(&self, params: crate::InternalParams) -> GifEncoderConfig {
         let mut config = self.build();
         if params.quantizer_preference.is_some() {
-            config.quantizer = None;
+            config.quantizer_backend = None;
         }
         config.with_internal_params(params)
     }
@@ -146,7 +122,7 @@ impl SweepVariant {
     }
 }
 
-impl From<&SweepVariant> for EncoderConfig {
+impl From<&SweepVariant> for GifEncoderConfig {
     fn from(variant: &SweepVariant) -> Self {
         variant.build()
     }
@@ -155,6 +131,7 @@ impl From<&SweepVariant> for EncoderConfig {
 fn backend_token(b: QuantizerBackend) -> &'static str {
     match b {
         QuantizerBackend::Zenquant => "zenquant",
+        #[cfg(feature = "__quantette")]
         QuantizerBackend::Quantette => "quantette",
         QuantizerBackend::Imagequant => "imagequant",
         QuantizerBackend::Quantizr => "quantizr",
@@ -171,7 +148,7 @@ pub fn compiled_backends() -> Vec<QuantizerBackend> {
     if !v.contains(&QuantizerBackend::Zenquant) {
         v.push(QuantizerBackend::Zenquant);
     }
-    #[cfg(feature = "quantette")]
+    #[cfg(feature = "__quantette")]
     if !v.contains(&QuantizerBackend::Quantette) {
         v.push(QuantizerBackend::Quantette);
     }
@@ -254,7 +231,7 @@ pub fn variant_from_cell_id(id: &str) -> Result<SweepVariant, String> {
 /// Panics if the variant names an uncompiled backend or the native config
 /// has a preference series with no compiled backend.
 #[must_use]
-pub fn fingerprint(variant: impl Into<EncoderConfig>) -> u64 {
+pub fn fingerprint(variant: impl Into<GifEncoderConfig>) -> u64 {
     let config = variant.into();
     let backend = config
         .resolve_quantizer_backend()
@@ -289,6 +266,7 @@ pub fn compute_tier(variant: &SweepVariant) -> u8 {
         QuantizerBackend::ColorQuant => 0,
         QuantizerBackend::Quantizr => 1,
         QuantizerBackend::Imagequant => 2,
+        #[cfg(feature = "__quantette")]
         QuantizerBackend::Quantette => 3,
         QuantizerBackend::Zenquant => 4,
     };
@@ -473,9 +451,13 @@ pub fn plan_constrained(
         // backends that have the knob (pattern 10 — never an inert
         // cross, never invalid spam).
         let dither_options: Vec<f32> = if SweepVariant::dithering_applies(backend) {
-            axes.dithering.clone()
+            if axes.dithering.is_empty() {
+                vec![0.5]
+            } else {
+                axes.dithering.clone()
+            }
         } else {
-            vec![axes.dithering[0]]
+            vec![axes.dithering.first().copied().unwrap_or(0.5)]
         };
         for (di, &dithering) in dither_options.iter().enumerate() {
             entries.push(Entry {
@@ -613,10 +595,11 @@ mod tests {
         // optimization). `compute_tier` is a pure function of the variant
         // and does not require either backend be compiled in, so the
         // ordering is asserted directly across the full ladder.
-        let ladder = [
+        let ladder: &[QuantizerBackend] = &[
             QuantizerBackend::ColorQuant,
             QuantizerBackend::Quantizr,
             QuantizerBackend::Imagequant,
+            #[cfg(feature = "__quantette")]
             QuantizerBackend::Quantette,
             QuantizerBackend::Zenquant,
         ];

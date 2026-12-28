@@ -12,12 +12,12 @@ use zencodec::encode::{
 };
 use zencodec::estimate::ImageCharacteristics;
 
-use super::GifEncoderConfig;
+use crate::GifEncoderConfig;
+use crate::QuantizerBackend;
 #[cfg(feature = "std")]
 use crate::encode::resolved_fingerprint;
 use crate::encode::{normalized_float_bits, quantizer_uses_dithering};
 use crate::quantize::ZENQUANT_DEFAULT_SAMPLE_CAP;
-use crate::{EncoderConfig, QuantizerBackend};
 use zencodec::ImageFormat;
 
 pub(super) const SAMPLE_RANGE: [i32; 2] = [1024, ZENQUANT_DEFAULT_SAMPLE_CAP as i32];
@@ -210,10 +210,10 @@ impl GifEncoderConfig {
     fn effort_is_active(&self) -> bool {
         #[cfg(feature = "zenquant")]
         {
-            crate::quantize::zenquant_quality(self.inner.quality) != zenquant::Quality::Fast
-                && self.inner.global_palette.is_none()
+            crate::quantize::zenquant_quality(self.quality) != zenquant::Quality::Fast
+                && self.global_palette.is_none()
                 && matches!(
-                    self.inner.resolve_quantizer_backend(),
+                    self.resolve_quantizer_backend(),
                     Ok(Some(QuantizerBackend::Zenquant))
                 )
         }
@@ -255,7 +255,6 @@ impl GifEncoderConfig {
                 #[cfg(feature = "zenquant")]
                 if self.effort_is_active() {
                     let cap = self
-                        .inner
                         .zenquant_sample_cap
                         .unwrap_or(ZENQUANT_DEFAULT_SAMPLE_CAP);
                     return Ok(Some(cap as i32));
@@ -272,25 +271,24 @@ impl GifEncoderConfig {
     pub(crate) fn encoder_settings(
         &self,
         image: Option<&ImageCharacteristics>,
-    ) -> Result<Cow<'_, EncoderConfig>, EffortError> {
+    ) -> Result<Cow<'_, GifEncoderConfig>, EffortError> {
         Ok(self.settings_with_sample_cap(self.resolved_sample_cap(image)?))
     }
 
-    fn settings_with_sample_cap(&self, cap: Option<i32>) -> Cow<'_, EncoderConfig> {
+    fn settings_with_sample_cap(&self, cap: Option<i32>) -> Cow<'_, GifEncoderConfig> {
         #[cfg(feature = "zenquant")]
         if let Some(cap) = cap.map(|cap| cap as usize)
             && cap
                 != self
-                    .inner
                     .zenquant_sample_cap
                     .unwrap_or(ZENQUANT_DEFAULT_SAMPLE_CAP)
         {
-            let mut settings = self.inner.clone();
+            let mut settings = self.clone();
             settings.zenquant_sample_cap = (cap != ZENQUANT_DEFAULT_SAMPLE_CAP).then_some(cap);
             return Cow::Owned(settings);
         }
         let _ = cap;
-        Cow::Borrowed(&self.inner)
+        Cow::Borrowed(self)
     }
 
     pub(super) fn configure(
@@ -302,9 +300,9 @@ impl GifEncoderConfig {
         let custom = custom.cloned().unwrap_or_default();
         let mut adjustments: Vec<_> = foreign.into_iter().collect();
         if let Some(fidelity) = params.fidelity() {
-            let tolerance = self.inner.lossy_tolerance;
+            let tolerance = self.lossy_tolerance;
             self = self.try_with_fidelity(fidelity)?;
-            self.inner.lossy_tolerance = tolerance;
+            self.lossy_tolerance = tolerance;
         }
 
         if let Some(backend) = custom.quantizer {
@@ -351,7 +349,6 @@ impl GifEncoderConfig {
         if let Some(effort) = effort {
             self = self.set_effort(effort)?;
         } else if self.effort.is_some() && !self.effort_is_active() {
-            // A patch may replace the quantizer or fidelity of an effort-bearing template.
             return Err(EffortError::Unsupported.into());
         }
         if let Some(tier) = params.decode_complexity() {
@@ -460,24 +457,13 @@ impl GifEncoderConfig {
     }
 
     fn backend(&self) -> Result<Option<QuantizerBackend>, EncodeParamsError> {
-        self.inner
-            .resolve_quantizer_backend()
+        self.resolve_quantizer_backend()
             .map_err(|err| EncodeParamsError::Codec(Box::new(err)))
     }
 
     fn pin_quantizer(&mut self, backend: QuantizerBackend) {
-        // A one-entry series makes this a required runtime choice.
-        #[cfg(any(
-            feature = "zenquant",
-            feature = "quantette",
-            feature = "imagequant",
-            feature = "quantizr",
-            feature = "color_quant"
-        ))]
-        {
-            self.inner.quantizer = None;
-        }
-        self.inner.quantizer_preference = Some(vec![backend]);
+        self.quantizer_backend = Some(backend);
+        self.quantizer_preference = None;
     }
 
     fn configure_custom(
@@ -488,10 +474,10 @@ impl GifEncoderConfig {
         adjustments: &mut Vec<ResolutionAdjustment>,
     ) -> Result<(), EncodeParamsError> {
         if let Some(enabled) = custom.use_transparency {
-            self.inner.use_transparency = enabled;
+            self.use_transparency = enabled;
         }
         if let Some(tolerance) = custom.lossy_tolerance {
-            self.inner.lossy_tolerance = tolerance;
+            self.lossy_tolerance = tolerance;
         }
         if let Some(colors) = custom.max_colors {
             if !(3..=256).contains(&colors) {
@@ -505,8 +491,8 @@ impl GifEncoderConfig {
         }
         #[cfg(feature = "zenquant")]
         let mut max_colors = custom.max_colors;
-        if self.is_lossless() == Some(true) {
-            if self.inner.use_transparency && self.inner.lossy_tolerance != 0 {
+        if self.is_lossless_inner() == Some(true) {
+            if self.use_transparency && self.lossy_tolerance != 0 {
                 let (winner, adjustment) = policy.resolve_conflict(
                     ResolutionAxis::Fidelity,
                     "lossy_tolerance",
@@ -514,15 +500,15 @@ impl GifEncoderConfig {
                 )?;
                 adjustments.push(adjustment);
                 if winner == ConflictResolution::UseStandard {
-                    self.inner.lossy_tolerance = 0;
+                    self.lossy_tolerance = 0;
                 } else {
-                    self.lossless = Some(false);
+                    self.generic_lossless = Some(false);
                 }
             }
             #[cfg(feature = "zenquant")]
             if backend == Some(QuantizerBackend::Zenquant)
-                && max_colors.unwrap_or(self.inner.zenquant_max_colors) < 256
-                && self.is_lossless() == Some(true)
+                && max_colors.unwrap_or(self.zenquant_max_colors) < 256
+                && self.is_lossless_inner() == Some(true)
             {
                 let (winner, adjustment) = policy.resolve_conflict(
                     ResolutionAxis::Fidelity,
@@ -533,16 +519,14 @@ impl GifEncoderConfig {
                 if winner == ConflictResolution::UseStandard {
                     max_colors = Some(256);
                 } else {
-                    self.lossless = Some(false);
+                    self.generic_lossless = Some(false);
                 }
             }
         }
         #[cfg(feature = "zenquant")]
         if let Some(colors) = max_colors {
-            self.inner.zenquant_max_colors = colors;
+            self.zenquant_max_colors = colors;
         }
-        // This check runs in every feature build, even when no dithering
-        // backend can be selected.
         if let Some(strength) = custom.dithering() {
             if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
                 return Err(invalid_custom("dithering must be finite and in 0.0..=1.0"));
@@ -558,20 +542,11 @@ impl GifEncoderConfig {
                 "a shared GIF palette requires a quantizer",
             ));
         }
-        #[cfg(any(
-            feature = "zenquant",
-            feature = "quantette",
-            feature = "imagequant",
-            feature = "quantizr",
-            feature = "color_quant"
-        ))]
-        {
-            if let Some(strength) = custom.dithering() {
-                self.inner.dithering = strength;
-            }
-            if let Some(shared) = custom.shared_palette {
-                self.inner.shared_palette = shared;
-            }
+        if let Some(strength) = custom.dithering() {
+            self.dithering = strength;
+        }
+        if let Some(shared) = custom.shared_palette {
+            self.shared_palette = shared;
         }
         Ok(())
     }
@@ -586,8 +561,6 @@ impl GifEncoderConfig {
         let option = DECODE_OPTIONS[0];
         let mut point = OperatingPoint::new(option.tier())
             .with_decode_cost(option.decode_cost().expect("GIF LZW has a cost score"))
-            // Relative to balanced effort with the same native settings.
-            // Sampling changes palette training, with no modeled rate direction.
             .with_relative_file_size(1.0)
             .with_resolved_custom(custom);
         #[cfg(feature = "std")]
@@ -641,30 +614,22 @@ impl GifEncoderConfig {
     }
 
     fn effective_fidelity(&self, backend: Option<QuantizerBackend>) -> Option<Fidelity> {
-        if self.is_lossless() == Some(true)
-            && (!self.inner.use_transparency || self.inner.lossy_tolerance == 0)
+        if self.is_lossless_inner() == Some(true)
+            && (!self.use_transparency || self.lossy_tolerance == 0)
             && self.palette_can_be_lossless(backend)
         {
             return Some(Fidelity::Lossless);
         }
-        #[cfg(any(
-            feature = "zenquant",
-            feature = "quantette",
-            feature = "imagequant",
-            feature = "quantizr",
-            feature = "color_quant"
-        ))]
         if backend.is_some() {
-            return Some(Fidelity::codec_quality(f32::from(self.inner.quality)));
+            return Some(Fidelity::codec_quality(f32::from(self.quality)));
         }
-        let _ = backend;
         None
     }
 
     fn palette_can_be_lossless(&self, backend: Option<QuantizerBackend>) -> bool {
         #[cfg(feature = "zenquant")]
         if backend == Some(QuantizerBackend::Zenquant) {
-            return self.inner.zenquant_max_colors == 256;
+            return self.zenquant_max_colors == 256;
         }
         let _ = backend;
         true
@@ -679,25 +644,18 @@ impl GifEncoderConfig {
         let mut custom = GifCustomParams {
             quantizer: backend,
             kmeans_sample_cap: cap,
-            use_transparency: Some(self.inner.use_transparency),
-            lossy_tolerance: Some(self.inner.lossy_tolerance),
+            use_transparency: Some(self.use_transparency),
+            lossy_tolerance: Some(self.lossy_tolerance),
             ..GifCustomParams::default()
         };
         #[cfg(feature = "zenquant")]
         if backend == Some(QuantizerBackend::Zenquant) {
-            custom.max_colors = Some(self.inner.zenquant_max_colors);
+            custom.max_colors = Some(self.zenquant_max_colors);
         }
-        #[cfg(any(
-            feature = "zenquant",
-            feature = "quantette",
-            feature = "imagequant",
-            feature = "quantizr",
-            feature = "color_quant"
-        ))]
         if backend.is_some() {
-            custom.shared_palette = Some(self.inner.shared_palette);
+            custom.shared_palette = Some(self.shared_palette);
             if uses_dithering(backend) {
-                custom.dithering = Some(normalized_float_bits(self.inner.dithering));
+                custom.dithering = Some(normalized_float_bits(self.dithering));
             }
         }
         custom

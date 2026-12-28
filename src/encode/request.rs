@@ -1,119 +1,88 @@
-//! Encode request builder.
+//! One-shot GIF encode request (`EncodeRequest<'a>`).
+//!
+//! Strictly one-shot: accepts an optional [`Pulse`] and consumes `self` immediately.
+//! For multi-call streaming without stored pulses, construct [`Encoder::new`] or [`crate::RawEncoder::new`] directly.
 
-#[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
-
-use super::{Encoder, EncoderConfig};
-#[cfg(feature = "std")]
-use crate::GifError;
-use crate::{Limits, Result, types::FrameInput};
-use enough::{Stop, Unstoppable};
-#[cfg(feature = "std")]
-use std::io::Write;
-#[cfg(feature = "std")]
+use how_far::Pulse;
 use whereat::at;
 
-// Default instances for EncodeRequest::new()
-static DEFAULT_LIMITS: Limits = Limits {
-    max_width: Some(16384),
-    max_height: Some(16384),
-    max_total_pixels: Some(120_000_000),
-    max_frame_count: Some(10_000),
-    max_file_size: Some(100 * 1024 * 1024),
-    max_memory: Some(1024 * 1024 * 1024),
-    max_decompression_ratio: Some(1000.0),
-    max_animation_ms: None,
-    max_output_bytes: None,
-    frame_bounds: crate::FrameBounds::Clip,
-    alloc_pref: crate::alloc_util::AllocPref::CodecDefault,
-};
+use super::encoder::EncoderCore;
+use super::{Encoder, GifEncoderConfig};
+use crate::error::{GifError, Result};
+use crate::limits::Limits;
+use crate::quantize::Quantizer;
+use crate::types::{EncodedGif, FrameInput};
 
-static UNSTOPPABLE: Unstoppable = Unstoppable;
-
-/// Request to encode a GIF animation.
-///
-/// Intermediate builder layer between [`EncoderConfig`] and [`Encoder`].
-/// Binds configuration, dimensions, limits, and cancellation before building the encoder.
-///
-/// # Example
-///
-/// ```no_run
-/// use zengif::{EncodeRequest, EncoderConfig, FrameInput, Limits, Rgba};
-/// use enough::Unstoppable;
-///
-/// let config = EncoderConfig::new();
-/// let limits = Limits::default();
-///
-/// let mut encoder = EncodeRequest::new(&config, 100, 100)
-///     .limits(&limits)
-///     .stop(&Unstoppable)
-///     .build()?;
-///
-/// let frame = FrameInput::new(100, 100, 50, vec![Rgba::rgb(255, 0, 0); 10000]);
-/// encoder.add_frame(frame)?;
-/// let output = encoder.finish()?;
-/// # Ok::<(), whereat::At<zengif::GifError>>(())
-/// ```
+/// One-shot GIF encode request bound to a [`GifEncoderConfig`].
 pub struct EncodeRequest<'a> {
-    pub(crate) config: &'a EncoderConfig,
-    pub(crate) width: u16,
-    pub(crate) height: u16,
-    pub(crate) limits: &'a Limits,
-    pub(crate) stop: &'a dyn Stop,
+    config: &'a GifEncoderConfig,
+    limits: Option<&'a Limits>,
+    pulse: Option<&'a dyn Pulse>,
+    quantizer: Option<&'a dyn Quantizer>,
 }
 
 impl<'a> EncodeRequest<'a> {
-    /// Create a new encode request.
-    pub fn new(config: &'a EncoderConfig, width: u16, height: u16) -> Self {
+    /// Create a one-shot encode request from a [`GifEncoderConfig`].
+    #[must_use]
+    pub const fn new(config: &'a GifEncoderConfig) -> Self {
         Self {
             config,
-            width,
-            height,
-            limits: &DEFAULT_LIMITS,
-            stop: &UNSTOPPABLE,
+            limits: None,
+            pulse: None,
+            quantizer: None,
         }
     }
 
-    /// Set limits for this encode operation.
+    /// Override limits for this encode request.
     #[must_use]
-    pub fn limits(mut self, limits: &'a Limits) -> Self {
-        self.limits = limits;
+    pub const fn with_limits(mut self, limits: &'a Limits) -> Self {
+        self.limits = Some(limits);
         self
     }
 
-    /// Set stop token for cooperative cancellation.
+    /// Attach a cooperative cancellation / progress pulse for this request.
     #[must_use]
-    pub fn stop(mut self, stop: &'a dyn Stop) -> Self {
-        self.stop = stop;
+    pub const fn with_pulse(mut self, pulse: &'a dyn Pulse) -> Self {
+        self.pulse = Some(pulse);
         self
     }
 
-    /// One-shot encode: encode all frames and return bytes.
-    pub fn encode(self, frames: Vec<FrameInput>) -> Result<Vec<u8>> {
-        let mut encoder = self.build()?;
-        for frame in frames {
-            encoder.add_frame(frame)?;
+    /// Supply a custom stateless [`Quantizer`] implementation for this request.
+    #[must_use]
+    pub const fn with_quantizer(mut self, quantizer: &'a dyn Quantizer) -> Self {
+        self.quantizer = Some(quantizer);
+        self
+    }
+
+    /// One-shot encode a single frame.
+    pub fn encode_frame(self, frame: FrameInput<'_>) -> Result<EncodedGif> {
+        self.encode_frames(core::slice::from_ref(&frame))
+    }
+
+    /// One-shot encode a slice of animation frames.
+    pub fn encode_frames(self, frames: &[FrameInput<'_>]) -> Result<EncodedGif> {
+        let Some(first) = frames.first() else {
+            return Err(at!(GifError::InvalidEncoderState {
+                message: "cannot encode a GIF with no frames",
+            }));
+        };
+        let mut cfg = self.config.clone();
+        if let Some(limits) = self.limits {
+            cfg = cfg.with_limits(limits.clone());
         }
-        encoder.finish()
-    }
-
-    /// One-shot encode: encode all frames into provided buffer.
-    pub fn encode_into(self, frames: Vec<FrameInput>, out: &mut Vec<u8>) -> Result<()> {
-        let bytes = self.encode(frames)?;
-        out.extend_from_slice(&bytes);
-        Ok(())
-    }
-
-    /// One-shot encode: encode all frames to a writer.
-    #[cfg(feature = "std")]
-    pub fn encode_to<W: Write>(self, frames: Vec<FrameInput>, mut dest: W) -> Result<()> {
-        let bytes = self.encode(frames)?;
-        dest.write_all(&bytes).map_err(|e| at!(GifError::from(e)))?;
-        Ok(())
-    }
-
-    /// Create a streaming encoder for frame-by-frame encoding.
-    pub fn build(self) -> Result<Encoder<'a>> {
-        Encoder::from_request(self)
+        if let Some(q) = self.quantizer {
+            let mut encoder =
+                EncoderCore::with_borrowed_quantizer(first.width(), first.height(), cfg, q)?;
+            for frame in frames {
+                encoder.add_frame(frame.clone(), self.pulse)?;
+            }
+            encoder.finish(self.pulse)
+        } else {
+            let mut encoder = Encoder::new(first.width(), first.height(), cfg)?;
+            for frame in frames {
+                encoder.add_frame(frame.clone(), self.pulse)?;
+            }
+            encoder.finish(self.pulse)
+        }
     }
 }

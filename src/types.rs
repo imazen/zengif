@@ -3,10 +3,21 @@
 #[cfg(not(feature = "std"))]
 use alloc::{string::String, vec::Vec};
 
+use crate::error::{GifError, Result};
 use crate::gif;
 
 use bytemuck::{Pod, Zeroable};
 use core::fmt;
+use whereat::at;
+use zenpixels::{PixelBuf, PixelFormat, PixelView};
+
+/// GIF binary alpha threshold: pixels with `alpha < 128` are treated as transparent.
+///
+/// Used uniformly across grayscale fast-path, palette remapping, and quantizer backends.
+#[inline]
+pub(crate) const fn is_gif_transparent(alpha: u8) -> bool {
+    alpha < 128
+}
 
 /// RGBA pixel (4 bytes).
 ///
@@ -73,9 +84,9 @@ impl Rgba {
         self.a == 255
     }
 
-    /// Convert from byte slice (must be exactly 4 bytes).
+    /// Convert from byte array.
     #[inline]
-    pub fn from_bytes(bytes: [u8; 4]) -> Self {
+    pub const fn from_bytes(bytes: [u8; 4]) -> Self {
         Self {
             r: bytes[0],
             g: bytes[1],
@@ -86,12 +97,10 @@ impl Rgba {
 
     /// Convert to byte array.
     #[inline]
-    pub fn to_bytes(self) -> [u8; 4] {
+    pub const fn to_bytes(self) -> [u8; 4] {
         [self.r, self.g, self.b, self.a]
     }
 }
-
-// RGB crate interop
 
 #[cfg(feature = "rgb-interop")]
 impl From<rgb::RGBA8> for Rgba {
@@ -132,61 +141,45 @@ impl From<rgb::RGB8> for Rgba {
     }
 }
 
-#[cfg(feature = "rgb-interop")]
-impl From<Rgba> for rgb::RGB8 {
-    /// Note: Alpha channel is discarded.
-    #[inline]
-    fn from(c: Rgba) -> Self {
-        rgb::RGB8 {
-            r: c.r,
-            g: c.g,
-            b: c.b,
-        }
-    }
-}
-
-/// GIF disposal method.
+/// GIF disposal method (closed 4-value spec enum).
 ///
 /// Determines what happens to the canvas area after displaying a frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub enum DisposalMethod {
-    /// No disposal specified (treat as Keep).
+    /// No disposal specified (value 0; treated as Keep by decoders).
     #[default]
     Unspecified = 0,
-
-    /// Keep the frame on the canvas (do not dispose).
+    /// Keep the frame on the canvas (value 1; do not dispose).
     Keep = 1,
-
-    /// Restore the canvas area to the background color.
+    /// Restore the canvas area to the background / transparent (value 2).
     Background = 2,
-
-    /// Restore the canvas area to the previous frame's content.
+    /// Restore the canvas area to the previous frame's content (value 3).
     Previous = 3,
 }
 
 impl DisposalMethod {
     /// Parse from raw GIF disposal value (0-7).
-    pub fn from_raw(value: u8) -> Self {
+    ///
+    /// Values 4-7 are reserved by the GIF spec and treated as [`Self::Keep`].
+    #[must_use]
+    pub const fn from_raw(value: u8) -> Self {
         match value {
             0 => Self::Unspecified,
             1 => Self::Keep,
             2 => Self::Background,
             3 => Self::Previous,
-            // Values 4-7 are reserved; treat as Keep per spec
             _ => Self::Keep,
         }
     }
 
-    /// Convert to raw GIF value.
-    pub fn to_raw(self) -> u8 {
+    /// Convert to raw GIF disposal value (0..=3).
+    #[must_use]
+    pub const fn to_raw(self) -> u8 {
         self as u8
     }
-}
 
-impl DisposalMethod {
-    pub(crate) fn from_gif(d: gif::DisposalMethod) -> Self {
+    pub(crate) const fn from_gif(d: gif::DisposalMethod) -> Self {
         match d {
             gif::DisposalMethod::Any => Self::Unspecified,
             gif::DisposalMethod::Keep => Self::Keep,
@@ -194,194 +187,302 @@ impl DisposalMethod {
             gif::DisposalMethod::Previous => Self::Previous,
         }
     }
+
+    pub(crate) const fn to_gif(self) -> gif::DisposalMethod {
+        match self {
+            Self::Unspecified => gif::DisposalMethod::Any,
+            Self::Keep => gif::DisposalMethod::Keep,
+            Self::Background => gif::DisposalMethod::Background,
+            Self::Previous => gif::DisposalMethod::Previous,
+        }
+    }
 }
 
-// Note: We intentionally do NOT implement From<DisposalMethod> for gif::DisposalMethod
-// to avoid leaking the gif crate dependency in our public API.
-
-/// Loop/repeat behavior for animations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
+/// Loop/repeat behavior for GIF animations (closed spec enum).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Repeat {
-    /// Play once, do not loop.
+    /// Play once, do not loop (no NETSCAPE2.0 extension written).
     Once,
-
-    /// Loop forever.
+    /// Loop forever (NETSCAPE2.0 loop count = 0).
     #[default]
     Infinite,
-
-    /// Repeat this many times after the first play (the native GIF wire count).
-    /// `Count(0)` behaves like `Once`; use `Infinite` for unbounded playback.
-    /// The zencodec adapter instead accepts total plays, including the first.
+    /// Repeat `n` additional times after the first play (NETSCAPE2.0 wire count).
+    ///
+    /// `Count(0)` behaves like [`Self::Once`]; use [`Self::Infinite`] for unbounded playback.
     Count(u16),
 }
 
 impl Repeat {
-    pub(crate) fn from_gif(r: gif::Repeat) -> Self {
+    pub(crate) const fn from_gif(r: gif::Repeat) -> Self {
         match r {
             gif::Repeat::Finite(0) => Self::Once,
             gif::Repeat::Finite(n) => Self::Count(n),
             gif::Repeat::Infinite => Self::Infinite,
         }
     }
+
+    pub(crate) const fn to_gif(self) -> gif::Repeat {
+        match self {
+            Self::Once | Self::Count(0) => gif::Repeat::Finite(0),
+            Self::Infinite => gif::Repeat::Infinite,
+            Self::Count(n) => gif::Repeat::Finite(n),
+        }
+    }
 }
 
-// Note: We intentionally do NOT implement From<Repeat> for gif::Repeat
-// to avoid leaking the gif crate dependency in our public API.
+// =============================================================================
+// Shared Palette & PaletteRef<'a> (API-identical to zenpng)
+// =============================================================================
 
-/// A color palette (up to 256 colors).
-#[derive(Clone)]
+#[inline]
+const fn min_bit_depth_for_len(len: usize) -> u8 {
+    if len <= 2 {
+        1
+    } else if len <= 4 {
+        2
+    } else if len <= 16 {
+        4
+    } else {
+        8
+    }
+}
+
+/// Validated owned RGB color palette containing `1..=256` entries.
+///
+/// Preserves exact entry order and duplicate RGB entries verbatim.
+/// Transparency is never stored in `Palette` — it is carried separately as
+/// `transparent_index: Option<u8>` on GIF frames.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Palette {
-    /// Colors in RGB format (3 bytes each).
-    colors: Vec<Rgba>,
+    colors: Vec<[u8; 3]>,
 }
+
+/// Validated borrowed RGB color palette containing `1..=256` entries.
+///
+/// Preserves exact entry order and duplicate RGB entries verbatim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PaletteRef<'a>(&'a [[u8; 3]]);
 
 impl Palette {
-    /// Create a new palette from RGB byte slice.
-    ///
-    /// The slice must have a length divisible by 3.
-    pub fn from_rgb_bytes(bytes: &[u8]) -> Self {
-        let colors = bytes
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|c| Rgba::rgb(c[0], c[1], c[2]))
-            .collect();
-        Self { colors }
+    /// Construct a validated palette from an owned vector of RGB triples (`1..=256` entries).
+    pub fn new(colors: Vec<[u8; 3]>) -> Result<Self> {
+        if colors.is_empty() {
+            return Err(at!(GifError::InvalidPalette {
+                message: "palette must contain at least 1 color",
+            }));
+        }
+        if colors.len() > 256 {
+            return Err(at!(GifError::InvalidPalette {
+                message: "palette cannot exceed 256 colors",
+            }));
+        }
+        Ok(Self { colors })
     }
 
-    /// Create a new palette from RGBA colors.
-    pub fn from_rgba(colors: Vec<Rgba>) -> Self {
-        Self { colors }
+    /// Construct a validated palette by copying a slice of RGB triples (`1..=256` entries).
+    pub fn from_rgb(colors: &[[u8; 3]]) -> Result<Self> {
+        PaletteRef::new(colors).map(PaletteRef::to_owned)
     }
 
-    /// Create an empty palette.
-    pub fn empty() -> Self {
-        Self { colors: Vec::new() }
+    /// Construct a validated palette from packed RGB bytes (`3..=768` bytes, multiple of 3).
+    pub fn from_rgb_bytes(bytes: &[u8]) -> Result<Self> {
+        PaletteRef::from_rgb_bytes(bytes).map(PaletteRef::to_owned)
     }
 
-    /// Get the number of colors.
+    /// Borrow this palette as a [`PaletteRef`].
+    #[inline]
+    #[must_use]
+    pub fn as_ref(&self) -> PaletteRef<'_> {
+        PaletteRef(&self.colors)
+    }
+
+    /// All RGB entries in exact caller order.
+    #[inline]
+    #[must_use]
+    pub fn entries(&self) -> &[[u8; 3]] {
+        &self.colors
+    }
+
+    /// Packed RGB bytes (`len() * 3` bytes).
+    #[inline]
+    #[must_use]
+    pub fn as_rgb_bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.colors)
+    }
+
+    /// Number of color entries (`1..=256`).
+    #[allow(clippy::len_without_is_empty)]
+    #[inline]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.colors.len()
     }
 
-    /// Check if the palette is empty.
-    pub fn is_empty(&self) -> bool {
-        self.colors.is_empty()
-    }
-
-    /// Get a color by index.
-    pub fn get(&self, index: u8) -> Option<Rgba> {
-        self.colors.get(index as usize).copied()
-    }
-
-    /// Get a color by index, with transparent fallback.
-    pub fn get_or_transparent(&self, index: u8) -> Rgba {
-        self.get(index).unwrap_or(Rgba::TRANSPARENT)
-    }
-
-    /// Get all colors as a slice.
-    pub fn colors(&self) -> &[Rgba] {
-        &self.colors
-    }
-
-    /// Get a 256-entry lookup table for unchecked indexing.
-    ///
-    /// All 256 indices are valid - unused slots are `Rgba::TRANSPARENT`.
-    /// This eliminates bounds checks in hot palette lookup loops.
+    /// Look up an RGB entry by palette index.
     #[inline]
-    pub fn lookup_table(&self) -> [Rgba; 256] {
+    #[must_use]
+    pub fn get(&self, index: u8) -> Option<[u8; 3]> {
+        self.colors.get(usize::from(index)).copied()
+    }
+
+    /// Minimum indexed bit depth (`1`, `2`, `4`, or `8`) that fits all entries.
+    #[inline]
+    #[must_use]
+    pub fn min_bit_depth(&self) -> u8 {
+        min_bit_depth_for_len(self.colors.len())
+    }
+
+    /// Internal 256-entry RGBA lookup table for branch-free compositing.
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn lookup_table(&self) -> [Rgba; 256] {
+        self.as_ref().lookup_table()
+    }
+}
+
+impl<'a> PaletteRef<'a> {
+    /// Borrow a validated slice of RGB triples (`1..=256` entries).
+    pub fn new(colors: &'a [[u8; 3]]) -> Result<Self> {
+        if colors.is_empty() {
+            return Err(at!(GifError::InvalidPalette {
+                message: "palette must contain at least 1 color",
+            }));
+        }
+        if colors.len() > 256 {
+            return Err(at!(GifError::InvalidPalette {
+                message: "palette cannot exceed 256 colors",
+            }));
+        }
+        Ok(Self(colors))
+    }
+
+    /// Borrow a validated palette from packed RGB bytes (`3..=768` bytes, multiple of 3).
+    pub fn from_rgb_bytes(bytes: &'a [u8]) -> Result<Self> {
+        if bytes.is_empty() {
+            return Err(at!(GifError::InvalidPalette {
+                message: "palette must contain at least 1 color",
+            }));
+        }
+        if !bytes.len().is_multiple_of(3) {
+            return Err(at!(GifError::InvalidPalette {
+                message: "palette RGB byte length must be a multiple of 3",
+            }));
+        }
+        let entries: &'a [[u8; 3]] = bytemuck::cast_slice(bytes);
+        Self::new(entries)
+    }
+
+    /// Clone into an owned [`Palette`].
+    #[inline]
+    #[must_use]
+    pub fn to_owned(self) -> Palette {
+        Palette {
+            colors: self.0.to_vec(),
+        }
+    }
+
+    /// All RGB entries in exact caller order.
+    #[inline]
+    #[must_use]
+    pub const fn entries(self) -> &'a [[u8; 3]] {
+        self.0
+    }
+
+    /// Packed RGB bytes (`len() * 3` bytes).
+    #[inline]
+    #[must_use]
+    pub fn as_rgb_bytes(self) -> &'a [u8] {
+        bytemuck::cast_slice(self.0)
+    }
+
+    /// Number of color entries (`1..=256`).
+    #[allow(clippy::len_without_is_empty)]
+    #[inline]
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.0.len()
+    }
+
+    /// Look up an RGB entry by palette index.
+    #[inline]
+    #[must_use]
+    pub fn get(self, index: u8) -> Option<[u8; 3]> {
+        self.0.get(usize::from(index)).copied()
+    }
+
+    /// Minimum indexed bit depth (`1`, `2`, `4`, or `8`) that fits all entries.
+    #[inline]
+    #[must_use]
+    pub const fn min_bit_depth(self) -> u8 {
+        min_bit_depth_for_len(self.0.len())
+    }
+
+    /// Internal 256-entry RGBA lookup table for branch-free compositing.
+    #[inline]
+    pub(crate) fn lookup_table(self) -> [Rgba; 256] {
         let mut table = [Rgba::TRANSPARENT; 256];
-        let len = self.colors.len().min(256);
-        table[..len].copy_from_slice(&self.colors[..len]);
+        for (dst, &[r, g, b]) in table.iter_mut().zip(self.0.iter()) {
+            *dst = Rgba::rgb(r, g, b);
+        }
         table
     }
 
-    /// Convert to RGB bytes (for gif crate).
-    pub fn to_rgb_bytes(&self) -> Vec<u8> {
-        self.colors.iter().flat_map(|c| [c.r, c.g, c.b]).collect()
-    }
-
-    /// Find the nearest palette color index for an RGBA color.
-    ///
-    /// Uses squared Euclidean distance in RGB space. For transparent pixels,
-    /// returns the transparent index if one exists in the palette.
-    pub fn find_nearest(&self, color: Rgba) -> u8 {
-        self.nearest_with_transparency(color, self.find_transparent_index())
-    }
-
-    fn nearest_with_transparency(&self, color: Rgba, transparent: Option<u8>) -> u8 {
-        if color.a < 128
-            && let Some(index) = transparent
-        {
-            return index;
-        }
-
-        self.nearest_opaque(color, transparent.is_some())
-    }
-
-    fn nearest_opaque(&self, color: Rgba, skip_clear: bool) -> u8 {
+    /// Find the nearest RGB entry index, optionally skipping `skip_index`.
+    pub(crate) fn nearest_rgb(self, color: Rgba, skip_index: Option<u8>) -> u8 {
         let mut best_idx = 0u8;
         let mut best_dist = u32::MAX;
-
-        for (idx, pc) in self.colors.iter().enumerate() {
-            if skip_clear && pc.a < 128 {
+        for (idx, &[r, g, b]) in self.0.iter().enumerate() {
+            if skip_index == Some(idx as u8) {
                 continue;
             }
-            let dr = (color.r as i32 - pc.r as i32).unsigned_abs();
-            let dg = (color.g as i32 - pc.g as i32).unsigned_abs();
-            let db = (color.b as i32 - pc.b as i32).unsigned_abs();
+            let dr = (i32::from(color.r) - i32::from(r)).unsigned_abs();
+            let dg = (i32::from(color.g) - i32::from(g)).unsigned_abs();
+            let db = (i32::from(color.b) - i32::from(b)).unsigned_abs();
             let dist = dr * dr + dg * dg + db * db;
-
             if dist < best_dist {
                 best_dist = dist;
                 best_idx = idx as u8;
                 if dist == 0 {
-                    break; // Exact match
+                    break;
                 }
             }
         }
-
         best_idx
     }
 
-    /// Find the index of the most transparent color in the palette.
+    /// Map RGBA pixels onto this RGB palette using the unified binary alpha threshold.
     ///
-    /// Returns None if no color has alpha < 128.
-    pub fn find_transparent_index(&self) -> Option<u8> {
-        self.colors
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.a < 128)
-            .max_by_key(|(_, c)| 255 - c.a)
-            .map(|(i, _)| i as u8)
-    }
-
-    /// Map encoder pixels while refusing an alpha class the palette lacks.
+    /// Returns `Ok(None)` if the frame contains transparent pixels but `transparent` is `None`,
+    /// or if the frame contains opaque pixels but every entry is reserved as transparent.
     pub(crate) fn map_gif_pixels(
-        &self,
+        self,
         pixels: &[Rgba],
         transparent: Option<u8>,
-        stop: &dyn enough::Stop,
-    ) -> crate::Result<Option<Vec<u8>>> {
-        let has_opaque = self.colors.iter().any(|color| color.a >= 128);
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<Option<Vec<u8>>> {
+        let has_opaque = self
+            .0
+            .iter()
+            .enumerate()
+            .any(|(i, _)| transparent != Some(i as u8));
         let mut indexed = Vec::new();
         indexed.try_reserve_exact(pixels.len()).map_err(|_| {
-            whereat::at!(crate::GifError::AllocationFailed {
-                requested: pixels.len() as u64
+            at!(GifError::AllocationFailed {
+                requested: pixels.len() as u64,
             })
         })?;
         for chunk in pixels.chunks(8192) {
-            stop.check()
-                .map_err(|reason| whereat::at!(crate::GifError::Cancelled(reason)))?;
+            pulse
+                .check()
+                .map_err(|reason| at!(GifError::Cancelled(reason)))?;
             for &pixel in chunk {
-                let index = if pixel.a < 128 {
-                    let Some(index) = transparent else {
+                let index = if is_gif_transparent(pixel.a) {
+                    let Some(ti) = transparent else {
                         return Ok(None);
                     };
-                    index
+                    ti
                 } else if has_opaque {
-                    self.nearest_opaque(pixel, transparent.is_some())
+                    self.nearest_rgb(pixel, transparent)
                 } else {
                     return Ok(None);
                 };
@@ -390,157 +491,376 @@ impl Palette {
         }
         Ok(Some(indexed))
     }
+}
 
-    /// Map RGBA pixels to palette indices.
+// =============================================================================
+// Raw (Wire-Level Pre-Indexed) Frames
+// =============================================================================
+
+/// Borrowed wire-level GIF frame (pre-indexed pixels + exact GCE/descriptor fields).
+///
+/// Used both as input to [`crate::RawEncoder::add_frame`] and as zero-copy
+/// output from [`crate::IncrementalDecoder::raw_frame`].
+#[derive(Debug, Clone, Copy)]
+pub struct RawFrameRef<'a> {
+    pub(crate) index: usize,
+    pub(crate) left: u16,
+    pub(crate) top: u16,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    pub(crate) delay: u16,
+    pub(crate) disposal: DisposalMethod,
+    pub(crate) transparent_index: Option<u8>,
+    pub(crate) needs_user_input: bool,
+    pub(crate) interlaced: bool,
+    pub(crate) local_palette: Option<PaletteRef<'a>>,
+    pub(crate) indices: &'a [u8],
+}
+
+impl<'a> RawFrameRef<'a> {
+    /// Construct a wire-level frame from row-major palette indices.
     ///
-    /// Returns (indexed_pixels, transparent_index).
-    pub fn map_pixels(&self, pixels: &[Rgba]) -> (Vec<u8>, Option<u8>) {
-        let transparent_index = self.find_transparent_index();
-        let indexed = pixels
-            .iter()
-            .map(|&pixel| self.nearest_with_transparency(pixel, transparent_index))
-            .collect();
-        (indexed, transparent_index)
+    /// Rejects zero dimensions and length mismatches (`indices.len() != width * height`).
+    pub fn new(width: u16, height: u16, indices: &'a [u8]) -> Result<Self> {
+        if width == 0 || height == 0 {
+            return Err(at!(GifError::ZeroDimensionFrame {
+                frame_index: 0,
+                frame_width: width,
+                frame_height: height,
+            }));
+        }
+        let expected = usize::from(width) * usize::from(height);
+        if indices.len() != expected {
+            return Err(at!(GifError::FrameBufferLength {
+                expected,
+                actual: indices.len(),
+            }));
+        }
+        Ok(Self {
+            index: 0,
+            left: 0,
+            top: 0,
+            width,
+            height,
+            delay: 0,
+            disposal: DisposalMethod::Unspecified,
+            transparent_index: None,
+            needs_user_input: false,
+            interlaced: false,
+            local_palette: None,
+            indices,
+        })
+    }
+
+    /// Set the frame's `(left, top)` offset on the logical screen.
+    #[must_use]
+    pub const fn with_offset(mut self, left: u16, top: u16) -> Self {
+        self.left = left;
+        self.top = top;
+        self
+    }
+
+    /// Set the frame delay in centiseconds (1/100th of a second).
+    #[must_use]
+    pub const fn with_delay(mut self, delay_cs: u16) -> Self {
+        self.delay = delay_cs;
+        self
+    }
+
+    /// Set the exact GIF [`DisposalMethod`] written to the Graphic Control Extension.
+    #[must_use]
+    pub const fn with_disposal(mut self, disposal: DisposalMethod) -> Self {
+        self.disposal = disposal;
+        self
+    }
+
+    /// Set the optional transparent palette index written to the Graphic Control Extension.
+    #[must_use]
+    pub const fn with_transparent_index(mut self, index: Option<u8>) -> Self {
+        self.transparent_index = index;
+        self
+    }
+
+    /// Set a local color table for this frame (overrides the global palette).
+    #[must_use]
+    pub const fn with_local_palette(mut self, palette: PaletteRef<'a>) -> Self {
+        self.local_palette = Some(palette);
+        self
+    }
+
+    /// Enable or disable 4-pass GIF interlacing for this frame.
+    #[must_use]
+    pub const fn with_interlaced(mut self, interlaced: bool) -> Self {
+        self.interlaced = interlaced;
+        self
+    }
+
+    /// Set the Graphic Control Extension user-input flag.
+    #[must_use]
+    pub const fn with_needs_user_input(mut self, needs_user_input: bool) -> Self {
+        self.needs_user_input = needs_user_input;
+        self
+    }
+
+    /// 0-based frame index (populated when decoded from a GIF stream; 0 when newly constructed).
+    #[inline]
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Left offset on the logical screen.
+    #[inline]
+    #[must_use]
+    pub const fn left(&self) -> u16 {
+        self.left
+    }
+
+    /// Top offset on the logical screen.
+    #[inline]
+    #[must_use]
+    pub const fn top(&self) -> u16 {
+        self.top
+    }
+
+    /// Frame width in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// Frame height in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn height(&self) -> u16 {
+        self.height
+    }
+
+    /// Frame delay in centiseconds (1/100th of a second).
+    #[inline]
+    #[must_use]
+    pub const fn delay(&self) -> u16 {
+        self.delay
+    }
+
+    /// Disposal method.
+    #[inline]
+    #[must_use]
+    pub const fn disposal(&self) -> DisposalMethod {
+        self.disposal
+    }
+
+    /// Transparent palette index, if any.
+    #[inline]
+    #[must_use]
+    pub const fn transparent_index(&self) -> Option<u8> {
+        self.transparent_index
+    }
+
+    /// Whether the user-input flag is set.
+    #[inline]
+    #[must_use]
+    pub const fn needs_user_input(&self) -> bool {
+        self.needs_user_input
+    }
+
+    /// Whether the frame is interlaced.
+    #[inline]
+    #[must_use]
+    pub const fn interlaced(&self) -> bool {
+        self.interlaced
+    }
+
+    /// Local palette for this frame, if any.
+    #[inline]
+    #[must_use]
+    pub const fn local_palette(&self) -> Option<PaletteRef<'a>> {
+        self.local_palette
+    }
+
+    /// Row-major palette index buffer (`width * height` bytes).
+    #[inline]
+    #[must_use]
+    pub const fn indices(&self) -> &'a [u8] {
+        self.indices
+    }
+
+    /// Clone into an owned [`RawFrame`].
+    #[must_use]
+    pub fn to_owned(&self) -> RawFrame {
+        RawFrame {
+            index: self.index,
+            left: self.left,
+            top: self.top,
+            width: self.width,
+            height: self.height,
+            delay: self.delay,
+            disposal: self.disposal,
+            transparent_index: self.transparent_index,
+            needs_user_input: self.needs_user_input,
+            interlaced: self.interlaced,
+            local_palette: self.local_palette.map(PaletteRef::to_owned),
+            indices: self.indices.to_vec(),
+        }
     }
 }
 
-impl fmt::Debug for Palette {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Palette")
-            .field("len", &self.colors.len())
-            .finish()
-    }
-}
-
-impl Default for Palette {
-    fn default() -> Self {
-        Self::empty()
-    }
-}
-
-/// Raw frame data as read from GIF (before compositing).
+/// Owned wire-level GIF frame (pre-indexed pixels + exact GCE/descriptor fields).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RawFrame {
-    /// Frame index (0-based).
-    pub index: usize,
-
-    /// Left position on canvas.
-    pub left: u16,
-
-    /// Top position on canvas.
-    pub top: u16,
-
-    /// Frame width.
-    pub width: u16,
-
-    /// Frame height.
-    pub height: u16,
-
-    /// Delay in centiseconds (1/100th of a second).
-    pub delay: u16,
-
-    /// Disposal method for this frame.
-    pub disposal: DisposalMethod,
-
-    /// Transparent color index (if any).
-    pub transparent: Option<u8>,
-
-    /// Whether user input is required before continuing.
-    pub needs_user_input: bool,
-
-    /// Interlaced encoding.
-    pub interlaced: bool,
-
-    /// Local palette (if present, overrides global).
-    pub palette: Option<Palette>,
-
-    /// Indexed pixel data (one byte per pixel, referencing palette).
-    pub pixels: Vec<u8>,
+    pub(crate) index: usize,
+    pub(crate) left: u16,
+    pub(crate) top: u16,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    pub(crate) delay: u16,
+    pub(crate) disposal: DisposalMethod,
+    pub(crate) transparent_index: Option<u8>,
+    pub(crate) needs_user_input: bool,
+    pub(crate) interlaced: bool,
+    pub(crate) local_palette: Option<Palette>,
+    pub(crate) indices: Vec<u8>,
 }
 
 impl RawFrame {
-    /// Get the pixel buffer size.
-    pub fn buffer_size(&self) -> usize {
-        self.width as usize * self.height as usize
-    }
-}
-
-/// Composited frame with RGBA pixels.
-///
-/// This is the result of applying disposal methods and transparency
-/// to produce the actual visible frame. Each frame is the full canvas
-/// size with all previous frames' effects applied.
-///
-/// # Example
-///
-/// ```rust,ignore
-/// while let Some(frame) = decoder.next_frame()? {
-///     println!("Frame {}: {}x{}, {}ms delay",
-///         frame.index,
-///         frame.width,
-///         frame.height,
-///         frame.delay as u32 * 10);
-///
-///     // Access pixel at (x, y)
-///     if let Some(pixel) = frame.get_pixel(0, 0) {
-///         println!("Top-left: rgba({}, {}, {}, {})",
-///             pixel.r, pixel.g, pixel.b, pixel.a);
-///     }
-///
-///     // Get raw bytes for image libraries
-///     let bytes: &[u8] = frame.as_bytes();
-/// }
-/// ```
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct ComposedFrame {
-    /// Frame index (0-based).
-    pub index: usize,
-
-    /// Canvas width.
-    pub width: u16,
-
-    /// Canvas height.
-    pub height: u16,
-
-    /// Delay in centiseconds (1/100th of a second).
-    pub delay: u16,
-
-    /// RGBA pixel data (4 bytes per pixel).
-    pub pixels: Vec<Rgba>,
-
-    /// The effective palette used for this frame.
-    ///
-    /// This is either the frame's local palette (if present) or the global palette.
-    /// Useful for pass-through encoding where you want to preserve the original
-    /// palette after processing (e.g., resizing) the RGBA pixels.
-    pub palette: Option<Palette>,
-}
-
-impl ComposedFrame {
-    /// Create a new composed frame.
-    pub fn new(index: usize, width: u16, height: u16, delay: u16, pixels: Vec<Rgba>) -> Self {
-        Self {
-            index,
-            width,
-            height,
-            delay,
-            pixels,
-            palette: None,
+    /// Borrow this owned frame as a [`RawFrameRef`].
+    #[inline]
+    #[must_use]
+    pub fn as_ref(&self) -> RawFrameRef<'_> {
+        RawFrameRef {
+            index: self.index,
+            left: self.left,
+            top: self.top,
+            width: self.width,
+            height: self.height,
+            delay: self.delay,
+            disposal: self.disposal,
+            transparent_index: self.transparent_index,
+            needs_user_input: self.needs_user_input,
+            interlaced: self.interlaced,
+            local_palette: self.local_palette.as_ref().map(Palette::as_ref),
+            indices: &self.indices,
         }
     }
 
-    /// Create a new composed frame with an explicit palette.
-    ///
-    /// Use this when you want to preserve the original palette for pass-through encoding.
-    pub fn with_palette(
+    /// 0-based frame index.
+    #[inline]
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Left offset on the logical screen.
+    #[inline]
+    #[must_use]
+    pub const fn left(&self) -> u16 {
+        self.left
+    }
+
+    /// Top offset on the logical screen.
+    #[inline]
+    #[must_use]
+    pub const fn top(&self) -> u16 {
+        self.top
+    }
+
+    /// Frame width in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// Frame height in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn height(&self) -> u16 {
+        self.height
+    }
+
+    /// Frame delay in centiseconds (1/100th of a second).
+    #[inline]
+    #[must_use]
+    pub const fn delay(&self) -> u16 {
+        self.delay
+    }
+
+    /// Disposal method.
+    #[inline]
+    #[must_use]
+    pub const fn disposal(&self) -> DisposalMethod {
+        self.disposal
+    }
+
+    /// Transparent palette index, if any.
+    #[inline]
+    #[must_use]
+    pub const fn transparent_index(&self) -> Option<u8> {
+        self.transparent_index
+    }
+
+    /// Whether the user-input flag is set.
+    #[inline]
+    #[must_use]
+    pub const fn needs_user_input(&self) -> bool {
+        self.needs_user_input
+    }
+
+    /// Whether the frame is interlaced.
+    #[inline]
+    #[must_use]
+    pub const fn interlaced(&self) -> bool {
+        self.interlaced
+    }
+
+    /// Local palette for this frame, if any.
+    #[inline]
+    #[must_use]
+    pub fn local_palette(&self) -> Option<PaletteRef<'_>> {
+        self.local_palette.as_ref().map(Palette::as_ref)
+    }
+
+    /// Row-major palette index buffer (`width * height` bytes).
+    #[inline]
+    #[must_use]
+    pub fn indices(&self) -> &[u8] {
+        &self.indices
+    }
+
+    /// Consume this frame and return its owned index buffer.
+    #[inline]
+    #[must_use]
+    pub fn into_indices(self) -> Vec<u8> {
+        self.indices
+    }
+}
+
+// =============================================================================
+// Composited RGBA Frames
+// =============================================================================
+
+/// Composited animation frame backed by a packed `RGBA8_SRGB` [`PixelBuf`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ComposedFrame {
+    pub(crate) index: usize,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    pub(crate) delay: u16,
+    pub(crate) pixels: PixelBuf,
+    pub(crate) palette: Option<Palette>,
+}
+
+impl ComposedFrame {
+    pub(crate) fn from_pixel_buf(
         index: usize,
         width: u16,
         height: u16,
         delay: u16,
-        pixels: Vec<Rgba>,
-        palette: Palette,
+        pixels: PixelBuf,
+        palette: Option<Palette>,
     ) -> Self {
         Self {
             index,
@@ -548,350 +868,835 @@ impl ComposedFrame {
             height,
             delay,
             pixels,
-            palette: Some(palette),
+            palette,
         }
     }
 
-    /// Get the expected pixel count.
-    pub fn pixel_count(&self) -> usize {
+    /// 0-based frame index.
+    #[inline]
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Canvas width in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// Canvas height in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn height(&self) -> u16 {
+        self.height
+    }
+
+    /// Frame delay in centiseconds (1/100th of a second).
+    #[inline]
+    #[must_use]
+    pub const fn delay(&self) -> u16 {
+        self.delay
+    }
+
+    /// Borrow the composited frame as a [`PixelView`].
+    #[inline]
+    #[must_use]
+    pub fn pixels(&self) -> PixelView<'_> {
+        self.pixels.as_view()
+    }
+
+    /// Consume the frame and return the underlying [`PixelBuf`].
+    #[inline]
+    #[must_use]
+    pub fn into_pixels(self) -> PixelBuf {
+        self.pixels
+    }
+
+    /// Zero-copy slice of packed [`Rgba`] pixels.
+    #[inline]
+    #[must_use]
+    pub fn as_rgba(&self) -> &[Rgba] {
+        self.pixels
+            .as_view()
+            .as_contiguous_transmute::<Rgba>()
+            .expect("composed GIF frame is packed RGBA8_SRGB")
+    }
+
+    /// Zero-copy slice of packed RGBA bytes (`width * height * 4`).
+    #[inline]
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.pixels
+            .as_view()
+            .as_contiguous_bytes()
+            .expect("composed GIF frame is packed RGBA8_SRGB")
+    }
+
+    /// Total pixel count (`width * height`).
+    #[inline]
+    #[must_use]
+    pub const fn pixel_count(&self) -> usize {
         self.width as usize * self.height as usize
     }
 
-    /// Get a pixel at (x, y).
+    /// Look up a single pixel at `(x, y)`.
+    #[inline]
+    #[must_use]
     pub fn get_pixel(&self, x: u16, y: u16) -> Option<Rgba> {
         if x < self.width && y < self.height {
-            let idx = y as usize * self.width as usize + x as usize;
-            self.pixels.get(idx).copied()
+            let idx = usize::from(y) * usize::from(self.width) + usize::from(x);
+            self.as_rgba().get(idx).copied()
         } else {
             None
         }
     }
 
-    /// Get the pixel data as raw RGBA bytes.
-    pub fn as_bytes(&self) -> &[u8] {
-        bytemuck::cast_slice(&self.pixels)
+    /// Effective palette used to decode this frame (local palette if present, else global).
+    #[inline]
+    #[must_use]
+    pub fn palette(&self) -> Option<PaletteRef<'_>> {
+        self.palette.as_ref().map(Palette::as_ref)
     }
 
-    /// Convert to imgref `ImgVec<RGBA8>`.
+    /// Copy into an owned `imgref::ImgVec<rgb::RGBA8>`.
     #[cfg(feature = "imgref-interop")]
+    #[must_use]
+    pub fn to_imgvec(&self) -> imgref::ImgVec<rgb::RGBA8> {
+        let rgba8_pixels: Vec<rgb::RGBA8> =
+            self.as_rgba().iter().copied().map(Into::into).collect();
+        imgref::ImgVec::new(
+            rgba8_pixels,
+            usize::from(self.width),
+            usize::from(self.height),
+        )
+    }
+
+    /// Convert into an owned `imgref::ImgVec<rgb::RGBA8>`.
+    #[cfg(feature = "imgref-interop")]
+    #[must_use]
     pub fn into_imgvec(self) -> imgref::ImgVec<rgb::RGBA8> {
-        let rgba8_pixels: Vec<rgb::RGBA8> = self
-            .pixels
-            .into_iter()
-            .map(|p| rgb::RGBA8::new(p.r, p.g, p.b, p.a))
-            .collect();
-        imgref::ImgVec::new(rgba8_pixels, self.width as usize, self.height as usize)
+        self.to_imgvec()
     }
 
-    /// Get an imgref ImgRef view of the pixels.
-    ///
-    /// Note: This copies the pixel data to convert from Rgba to RGBA8.
-    /// For zero-copy access, use `as_bytes()` instead.
+    /// Construct a [`ComposedFrame`] from an `imgref::ImgVec<rgb::RGBA8>`, validating `u16` bounds.
     #[cfg(feature = "imgref-interop")]
-    pub fn as_imgref(&self) -> imgref::ImgVec<rgb::RGBA8> {
-        let rgba8_pixels: Vec<rgb::RGBA8> = self
-            .pixels
-            .iter()
-            .map(|p| rgb::RGBA8::new(p.r, p.g, p.b, p.a))
-            .collect();
-        imgref::ImgVec::new(rgba8_pixels, self.width as usize, self.height as usize)
-    }
-}
-
-/// Create a ComposedFrame from imgref ImgVec.
-#[cfg(feature = "imgref-interop")]
-impl From<(usize, u16, imgref::ImgVec<rgb::RGBA8>)> for ComposedFrame {
-    fn from((index, delay, img): (usize, u16, imgref::ImgVec<rgb::RGBA8>)) -> Self {
-        let width = img.width() as u16;
-        let height = img.height() as u16;
-        let pixels: Vec<Rgba> = img.pixels().map(Rgba::from).collect();
-        Self {
-            index,
-            width,
-            height,
-            delay,
+    pub fn try_from_imgvec(
+        index: usize,
+        delay: u16,
+        img: imgref::ImgVec<rgb::RGBA8>,
+    ) -> Result<Self> {
+        let width = u16::try_from(img.width()).map_err(|_| {
+            at!(GifError::DimensionsTooLarge {
+                width: u16::MAX,
+                height: img.height().min(usize::from(u16::MAX)) as u16,
+                max_width: u16::MAX,
+                max_height: u16::MAX,
+            })
+        })?;
+        let height = u16::try_from(img.height()).map_err(|_| {
+            at!(GifError::DimensionsTooLarge {
+                width,
+                height: u16::MAX,
+                max_width: u16::MAX,
+                max_height: u16::MAX,
+            })
+        })?;
+        let pixels: Vec<Rgba> = img.into_buf().into_iter().map(Rgba::from).collect();
+        let buf = PixelBuf::from_pod_bytes(
             pixels,
-            palette: None,
-        }
+            u32::from(width),
+            u32::from(height),
+            PixelFormat::RGBA8_SRGB,
+        )
+        .map_err(|_| {
+            at!(GifError::FrameBufferLength {
+                expected: usize::from(width) * usize::from(height),
+                actual: 0,
+            })
+        })?;
+        Ok(Self::from_pixel_buf(index, width, height, delay, buf, None))
     }
 }
 
-/// Metadata about a GIF file.
+/// Zero-copy borrowed reference to a composited frame yielded by `Decoder::with_next_frame`.
+#[derive(Debug, Clone)]
+pub struct ComposedFrameRef<'a> {
+    pub(crate) index: usize,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    pub(crate) delay: u16,
+    pub(crate) pixels: PixelView<'a>,
+}
+
+impl<'a> ComposedFrameRef<'a> {
+    /// 0-based frame index.
+    #[inline]
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Canvas width in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// Canvas height in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn height(&self) -> u16 {
+        self.height
+    }
+
+    /// Frame delay in centiseconds (1/100th of a second).
+    #[inline]
+    #[must_use]
+    pub const fn delay(&self) -> u16 {
+        self.delay
+    }
+
+    /// Borrow pixels as a [`PixelView`].
+    #[inline]
+    #[must_use]
+    pub fn pixels(&self) -> PixelView<'a> {
+        self.pixels.clone()
+    }
+
+    /// Zero-copy slice of packed [`Rgba`] pixels.
+    #[inline]
+    #[must_use]
+    pub fn as_rgba(&self) -> &'a [Rgba] {
+        self.pixels
+            .as_contiguous_transmute::<Rgba>()
+            .expect("composed GIF canvas is packed RGBA8_SRGB")
+    }
+
+    /// Zero-copy slice of packed RGBA bytes.
+    #[inline]
+    #[must_use]
+    pub fn as_bytes(&self) -> &'a [u8] {
+        self.pixels
+            .as_contiguous_bytes()
+            .expect("composed GIF canvas is packed RGBA8_SRGB")
+    }
+}
+
+// =============================================================================
+// Metadata
+// =============================================================================
+
+/// Metadata about a decoded GIF file.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct Metadata {
-    /// Canvas width.
-    pub width: u16,
-
-    /// Canvas height.
-    pub height: u16,
-
-    /// Global color palette (if present).
-    pub global_palette: Option<Palette>,
-
-    /// Background color index (if global palette exists).
-    pub background_color_index: Option<u8>,
-
-    /// Repeat/loop behavior.
-    pub repeat: Repeat,
-
-    /// Total number of frames.
-    pub frame_count: usize,
-
-    /// Complete comment extensions decoded as UTF-8 with replacement for invalid bytes.
-    pub comments: Vec<String>,
-
-    /// Pixel aspect ratio from the logical screen descriptor.
-    ///
-    /// If the raw byte in the header is non-zero, the aspect ratio is
-    /// `(byte + 15) / 64`. A value of `None` means square pixels (raw byte was 0).
-    ///
-    /// In practice, nearly all GIF files use square pixels (byte = 0).
-    pub pixel_aspect_ratio: Option<f32>,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    pub(crate) global_palette: Option<Palette>,
+    pub(crate) background_color_index: Option<u8>,
+    pub(crate) repeat: Repeat,
+    pub(crate) frame_count: usize,
+    pub(crate) comments: Vec<String>,
+    pub(crate) pixel_aspect_ratio_raw: u8,
 }
 
 impl Metadata {
-    /// Get the background color.
-    pub fn background_color(&self) -> Rgba {
+    /// Logical screen width in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// Logical screen height in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn height(&self) -> u16 {
+        self.height
+    }
+
+    /// Global color palette, if present.
+    #[inline]
+    #[must_use]
+    pub fn global_palette(&self) -> Option<PaletteRef<'_>> {
+        self.global_palette.as_ref().map(Palette::as_ref)
+    }
+
+    /// Background color index in the global palette, if a global palette exists.
+    #[inline]
+    #[must_use]
+    pub const fn background_color_index(&self) -> Option<u8> {
+        self.background_color_index
+    }
+
+    /// Background RGB color from the global palette, if both index and entry exist.
+    #[inline]
+    #[must_use]
+    pub fn background_color(&self) -> Option<[u8; 3]> {
         match (self.background_color_index, &self.global_palette) {
-            (Some(idx), Some(palette)) => palette.get_or_transparent(idx),
-            _ => Rgba::TRANSPARENT,
+            (Some(idx), Some(palette)) => palette.get(idx),
+            _ => None,
         }
     }
 
-    /// Calculate total animation duration in centiseconds.
-    pub fn total_duration_centiseconds(&self, frames: &[impl AsRef<RawFrame>]) -> u64 {
-        frames.iter().map(|f| f.as_ref().delay as u64).sum()
+    /// Animation repeat / loop behavior.
+    #[inline]
+    #[must_use]
+    pub const fn repeat(&self) -> Repeat {
+        self.repeat
+    }
+
+    /// Number of frames decoded so far (or total frames after completion).
+    #[inline]
+    #[must_use]
+    pub const fn frame_count(&self) -> usize {
+        self.frame_count
+    }
+
+    /// Complete Comment Extension payloads decoded as UTF-8 (lossy for non-UTF-8 bytes).
+    #[inline]
+    #[must_use]
+    pub fn comments(&self) -> &[String] {
+        &self.comments
+    }
+
+    /// Raw pixel aspect ratio byte from the Logical Screen Descriptor (`0` = unspecified/square).
+    #[inline]
+    #[must_use]
+    pub const fn pixel_aspect_ratio_raw(&self) -> u8 {
+        self.pixel_aspect_ratio_raw
+    }
+
+    /// Decoded pixel aspect ratio `(raw + 15) / 64`, or `None` when raw byte is `0` (square).
+    #[inline]
+    #[must_use]
+    pub fn pixel_aspect_ratio(&self) -> Option<f32> {
+        if self.pixel_aspect_ratio_raw == 0 {
+            None
+        } else {
+            Some((f32::from(self.pixel_aspect_ratio_raw) + 15.0) / 64.0)
+        }
     }
 }
 
-/// Frame input for encoding.
+// =============================================================================
+// High-Level FrameInput<'a>
+// =============================================================================
+
+/// Borrowed pixel frame input for the high-level quantizing [`crate::Encoder`].
 ///
-/// Pixels describe a complete displayed canvas. Transparent pixels clear prior
-/// content; composite overlays onto a full canvas before submission. The encoder
-/// retains one canvas of lookahead to choose disposal.
-///
-/// # Example
-///
-/// ```rust
-/// use zengif::{FrameInput, Rgba};
-///
-/// let width: u16 = 100;
-/// let height: u16 = 100;
-///
-/// // Create a red frame (500ms delay = 50 centiseconds)
-/// let red_pixels: Vec<Rgba> = (0..width as usize * height as usize)
-///     .map(|_| Rgba::rgb(255, 0, 0))
-///     .collect();
-///
-/// let frame = FrameInput::new(width, height, 50, red_pixels);
-///
-/// // Or from raw bytes
-/// let bytes = vec![255u8, 0, 0, 255].repeat(width as usize * height as usize);
-/// let frame = FrameInput::from_bytes(width, height, 50, &bytes);
-/// ```
+/// Zero-copy: borrows a [`PixelView`] (or plain `&[Rgba]` / `&[u8]` slices cast
+/// at zero cost). Optionally carries an explicit per-frame [`DisposalMethod`]
+/// and/or a [`PaletteRef`] to remap against instead of quantizing.
+#[derive(Clone)]
+pub struct FrameInput<'a> {
+    pub(crate) pixels: PixelView<'a>,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    pub(crate) delay: u16,
+    pub(crate) disposal: Option<DisposalMethod>,
+    pub(crate) remap_palette: Option<PaletteRef<'a>>,
+}
+
+impl fmt::Debug for FrameInput<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FrameInput")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("delay", &self.delay)
+            .field("format", self.pixels.format())
+            .field("disposal", &self.disposal)
+            .field("has_remap_palette", &self.remap_palette.is_some())
+            .finish()
+    }
+}
+
+impl<'a> FrameInput<'a> {
+    /// Construct a frame input from a [`PixelView`].
+    ///
+    /// Supported formats: `RGBA8_SRGB`, `RGB8_SRGB`, `BGRA8_SRGB`, `RGBX8_SRGB`,
+    /// `BGRX8_SRGB`, `GRAY8_SRGB`. Dimensions must fit in `1..=u16::MAX`.
+    pub fn new(pixels: PixelView<'a>, delay: u16) -> Result<Self> {
+        let w = pixels.width();
+        let h = pixels.height();
+        if w == 0 || h == 0 {
+            return Err(at!(GifError::ZeroDimensionFrame {
+                frame_index: 0,
+                frame_width: w as u16,
+                frame_height: h as u16,
+            }));
+        }
+        let width = u16::try_from(w).map_err(|_| {
+            at!(GifError::DimensionsTooLarge {
+                width: u16::MAX,
+                height: h.min(u32::from(u16::MAX)) as u16,
+                max_width: u16::MAX,
+                max_height: u16::MAX,
+            })
+        })?;
+        let height = u16::try_from(h).map_err(|_| {
+            at!(GifError::DimensionsTooLarge {
+                width,
+                height: u16::MAX,
+                max_width: u16::MAX,
+                max_height: u16::MAX,
+            })
+        })?;
+        let fmt = pixels.format();
+        let supported = *fmt == PixelFormat::RGBA8_SRGB
+            || *fmt == PixelFormat::RGB8_SRGB
+            || *fmt == PixelFormat::BGRA8_SRGB
+            || *fmt == PixelFormat::RGBX8_SRGB
+            || *fmt == PixelFormat::BGRX8_SRGB
+            || *fmt == PixelFormat::GRAY8_SRGB;
+        if !supported {
+            return Err(at!(GifError::UnsupportedOperation(
+                zencodec::UnsupportedOperation::PixelFormat,
+            )));
+        }
+        Ok(Self {
+            pixels,
+            width,
+            height,
+            delay,
+            disposal: None,
+            remap_palette: None,
+        })
+    }
+
+    /// Construct a frame input from a slice of [`Rgba`] pixels (zero-cost cast).
+    pub fn from_rgba(width: u16, height: u16, delay: u16, pixels: &'a [Rgba]) -> Result<Self> {
+        let expected = usize::from(width) * usize::from(height);
+        if width == 0 || height == 0 {
+            return Err(at!(GifError::ZeroDimensionFrame {
+                frame_index: 0,
+                frame_width: width,
+                frame_height: height,
+            }));
+        }
+        if pixels.len() != expected {
+            return Err(at!(GifError::FrameBufferLength {
+                expected,
+                actual: pixels.len(),
+            }));
+        }
+        let bytes: &'a [u8] = bytemuck::cast_slice(pixels);
+        let view = PixelView::from_bytes(
+            bytes,
+            u32::from(width),
+            u32::from(height),
+            PixelFormat::RGBA8_SRGB,
+        )
+        .map_err(|_| {
+            at!(GifError::FrameBufferLength {
+                expected,
+                actual: pixels.len(),
+            })
+        })?;
+        Ok(Self {
+            pixels: view,
+            width,
+            height,
+            delay,
+            disposal: None,
+            remap_palette: None,
+        })
+    }
+
+    /// Construct a frame input from packed RGBA8 bytes (`width * height * 4` bytes, exact).
+    pub fn from_rgba_bytes(width: u16, height: u16, delay: u16, bytes: &'a [u8]) -> Result<Self> {
+        if width == 0 || height == 0 {
+            return Err(at!(GifError::ZeroDimensionFrame {
+                frame_index: 0,
+                frame_width: width,
+                frame_height: height,
+            }));
+        }
+        let expected_bytes = usize::from(width) * usize::from(height) * 4;
+        if bytes.len() != expected_bytes {
+            return Err(at!(GifError::FrameBufferLength {
+                expected: expected_bytes,
+                actual: bytes.len(),
+            }));
+        }
+        let view = PixelView::from_bytes(
+            bytes,
+            u32::from(width),
+            u32::from(height),
+            PixelFormat::RGBA8_SRGB,
+        )
+        .map_err(|_| {
+            at!(GifError::FrameBufferLength {
+                expected: expected_bytes,
+                actual: bytes.len(),
+            })
+        })?;
+        Ok(Self {
+            pixels: view,
+            width,
+            height,
+            delay,
+            disposal: None,
+            remap_palette: None,
+        })
+    }
+
+    /// Construct a frame input from packed RGB8 bytes (`width * height * 3` bytes, exact).
+    pub fn from_rgb_bytes(width: u16, height: u16, delay: u16, bytes: &'a [u8]) -> Result<Self> {
+        if width == 0 || height == 0 {
+            return Err(at!(GifError::ZeroDimensionFrame {
+                frame_index: 0,
+                frame_width: width,
+                frame_height: height,
+            }));
+        }
+        let expected_bytes = usize::from(width) * usize::from(height) * 3;
+        if bytes.len() != expected_bytes {
+            return Err(at!(GifError::FrameBufferLength {
+                expected: expected_bytes,
+                actual: bytes.len(),
+            }));
+        }
+        let view = PixelView::from_bytes(
+            bytes,
+            u32::from(width),
+            u32::from(height),
+            PixelFormat::RGB8_SRGB,
+        )
+        .map_err(|_| {
+            at!(GifError::FrameBufferLength {
+                expected: expected_bytes,
+                actual: bytes.len(),
+            })
+        })?;
+        Ok(Self {
+            pixels: view,
+            width,
+            height,
+            delay,
+            disposal: None,
+            remap_palette: None,
+        })
+    }
+
+    /// Construct a frame input from an `imgref::ImgRef<'a, rgb::RGBA8>` (zero-cost when contiguous).
+    #[cfg(feature = "imgref-interop")]
+    pub fn from_imgref(delay: u16, img: imgref::ImgRef<'a, rgb::RGBA8>) -> Result<Self> {
+        let width = u16::try_from(img.width()).map_err(|_| {
+            at!(GifError::DimensionsTooLarge {
+                width: u16::MAX,
+                height: img.height().min(usize::from(u16::MAX)) as u16,
+                max_width: u16::MAX,
+                max_height: u16::MAX,
+            })
+        })?;
+        let height = u16::try_from(img.height()).map_err(|_| {
+            at!(GifError::DimensionsTooLarge {
+                width,
+                height: u16::MAX,
+                max_width: u16::MAX,
+                max_height: u16::MAX,
+            })
+        })?;
+        let stride_bytes = img.stride() * 4;
+        let bytes: &'a [u8] = bytemuck::cast_slice(img.buf());
+        let view = PixelView::new(
+            bytes,
+            u32::from(width),
+            u32::from(height),
+            stride_bytes,
+            PixelFormat::RGBA8_SRGB,
+        )
+        .map_err(|_| {
+            at!(GifError::FrameBufferLength {
+                expected: usize::from(width) * usize::from(height) * 4,
+                actual: bytes.len(),
+            })
+        })?;
+        Self::new(view, delay)
+    }
+
+    /// Override the GIF [`DisposalMethod`] written verbatim for this frame.
+    ///
+    /// When set, the encoder disables automatic canvas-differencing, bounding-box
+    /// cropping, lookahead disposal override, and palette slot stealing for this
+    /// frame so the exact disposal method is preserved in the Graphic Control Extension.
+    #[must_use]
+    pub const fn with_disposal(mut self, disposal: DisposalMethod) -> Self {
+        self.disposal = Some(disposal);
+        self
+    }
+
+    /// Remap this frame's pixels onto an explicit RGB palette instead of quantizing.
+    ///
+    /// For lossless pre-indexed encoding (exact indices + duplicate palette entries +
+    /// exact transparent index without nearest-color remapping), use [`crate::RawEncoder`].
+    #[must_use]
+    pub const fn with_remap_palette(mut self, palette: PaletteRef<'a>) -> Self {
+        self.remap_palette = Some(palette);
+        self
+    }
+
+    /// Frame width in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// Frame height in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn height(&self) -> u16 {
+        self.height
+    }
+
+    /// Frame delay in centiseconds (1/100th of a second).
+    #[inline]
+    #[must_use]
+    pub const fn delay(&self) -> u16 {
+        self.delay
+    }
+
+    /// Borrowed pixel view.
+    #[inline]
+    #[must_use]
+    pub fn pixels(&self) -> PixelView<'a> {
+        self.pixels.clone()
+    }
+
+    /// Explicit disposal override, if set.
+    #[inline]
+    #[must_use]
+    pub const fn disposal(&self) -> Option<DisposalMethod> {
+        self.disposal
+    }
+
+    /// Explicit remap palette, if set.
+    #[inline]
+    #[must_use]
+    pub const fn remap_palette(&self) -> Option<PaletteRef<'a>> {
+        self.remap_palette
+    }
+}
+
+// =============================================================================
+// Non-Tuple Output & Event Types
+// =============================================================================
+
+/// Summary metadata for an encoded GIF stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EncodedGifInfo {
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    pub(crate) frame_count: usize,
+    pub(crate) total_duration_cs: u64,
+    pub(crate) has_global_palette: bool,
+    pub(crate) repeat: Repeat,
+}
+
+impl EncodedGifInfo {
+    /// Canvas width in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// Canvas height in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn height(&self) -> u16 {
+        self.height
+    }
+
+    /// Number of frames written.
+    #[inline]
+    #[must_use]
+    pub const fn frame_count(&self) -> usize {
+        self.frame_count
+    }
+
+    /// Sum of all frame delays in centiseconds.
+    #[inline]
+    #[must_use]
+    pub const fn total_duration_cs(&self) -> u64 {
+        self.total_duration_cs
+    }
+
+    /// Whether a Global Color Table was written.
+    #[inline]
+    #[must_use]
+    pub const fn has_global_palette(&self) -> bool {
+        self.has_global_palette
+    }
+
+    /// Configured repeat / loop behavior.
+    #[inline]
+    #[must_use]
+    pub const fn repeat(&self) -> Repeat {
+        self.repeat
+    }
+}
+
+/// Output of a completed GIF encode operation.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct FrameInput {
-    /// Frame delay in centiseconds.
-    pub delay: u16,
-
-    /// RGBA pixel data.
-    pub pixels: Vec<Rgba>,
-
-    /// Frame width (must match encoder canvas).
-    pub width: u16,
-
-    /// Frame height (must match encoder canvas).
-    pub height: u16,
-
-    /// Optional palette for this frame.
-    ///
-    /// When provided, RGBA pixels are mapped to the nearest palette color
-    /// instead of being quantized. This is useful for:
-    /// - Pass-through resizing (preserving original palettes after resize)
-    /// - Round-trip encoding with known palettes
-    /// - Avoiding quantization overhead when palette is already known
-    ///
-    /// If None, the encoder will quantize the frame (or use global palette).
-    pub palette: Option<Palette>,
+pub struct EncodedGif {
+    pub(crate) data: Vec<u8>,
+    pub(crate) info: EncodedGifInfo,
 }
 
-impl FrameInput {
-    /// Create a new frame input.
-    pub fn new(width: u16, height: u16, delay: u16, pixels: Vec<Rgba>) -> Self {
-        Self {
-            delay,
-            pixels,
-            width,
-            height,
-            palette: None,
-        }
+impl EncodedGif {
+    /// Encoded GIF bytes.
+    #[inline]
+    #[must_use]
+    pub fn data(&self) -> &[u8] {
+        &self.data
     }
 
-    /// Create a new frame input with a specific palette.
-    ///
-    /// When a palette is provided, RGBA pixels are mapped to the nearest
-    /// palette color instead of being quantized. This is useful for
-    /// pass-through encoding where you want to preserve the original palette.
-    pub fn with_palette(
-        width: u16,
-        height: u16,
-        delay: u16,
-        pixels: Vec<Rgba>,
-        palette: Palette,
-    ) -> Self {
-        Self {
-            delay,
-            pixels,
-            width,
-            height,
-            palette: Some(palette),
-        }
+    /// Consume this output and return the encoded byte buffer.
+    #[inline]
+    #[must_use]
+    pub fn into_vec(self) -> Vec<u8> {
+        self.data
     }
 
-    /// Create from raw RGBA bytes.
-    pub fn from_bytes(width: u16, height: u16, delay: u16, bytes: &[u8]) -> Self {
-        let pixels = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| Rgba::new(c[0], c[1], c[2], c[3]))
-            .collect();
-        Self {
-            delay,
-            pixels,
-            width,
-            height,
-            palette: None,
-        }
+    /// Summary metadata about the encoded GIF.
+    #[inline]
+    #[must_use]
+    pub const fn info(&self) -> &EncodedGifInfo {
+        &self.info
+    }
+}
+
+impl AsRef<[u8]> for EncodedGif {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+/// Output of a one-shot GIF decode operation.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct GifDecodeOutput {
+    pub(crate) metadata: Metadata,
+    pub(crate) frames: Vec<ComposedFrame>,
+}
+
+impl GifDecodeOutput {
+    /// Decoded GIF metadata.
+    #[inline]
+    #[must_use]
+    pub const fn metadata(&self) -> &Metadata {
+        &self.metadata
     }
 
-    /// Create from imgref `ImgVec<RGBA8>`.
-    #[cfg(feature = "imgref-interop")]
-    pub fn from_imgvec(delay: u16, img: imgref::ImgVec<rgb::RGBA8>) -> Self {
-        let width = img.width() as u16;
-        let height = img.height() as u16;
-        let pixels: Vec<Rgba> = img.pixels().map(Rgba::from).collect();
-        Self {
-            delay,
-            pixels,
-            width,
-            height,
-            palette: None,
-        }
+    /// All composited frames in playback order.
+    #[inline]
+    #[must_use]
+    pub fn frames(&self) -> &[ComposedFrame] {
+        &self.frames
     }
 
-    /// Create from imgref `ImgRef<RGBA8>` (copies pixels).
-    #[cfg(feature = "imgref-interop")]
-    pub fn from_imgref(delay: u16, img: imgref::ImgRef<'_, rgb::RGBA8>) -> Self {
-        let width = img.width() as u16;
-        let height = img.height() as u16;
-        let pixels: Vec<Rgba> = img.pixels().map(Rgba::from).collect();
-        Self {
-            delay,
-            pixels,
-            width,
-            height,
-            palette: None,
-        }
+    /// Consume this output and return all composited frames.
+    #[inline]
+    #[must_use]
+    pub fn into_frames(self) -> Vec<ComposedFrame> {
+        self.frames
+    }
+}
+
+/// Step result returned by [`crate::Screen::process_frame_in_place`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrameStep {
+    pub(crate) index: usize,
+    pub(crate) delay: u16,
+}
+
+impl FrameStep {
+    /// 0-based frame index.
+    #[inline]
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Frame delay in centiseconds.
+    #[inline]
+    #[must_use]
+    pub const fn delay(&self) -> u16 {
+        self.delay
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(not(feature = "std"))]
-    use alloc::vec;
 
-    #[cfg(feature = "rgb-interop")]
     #[test]
-    fn rgb_interop_preserves_channels_and_discards_only_explicit_rgb_alpha() {
-        let p = Rgba::new(9, 17, 41, 127);
-        assert_eq!(rgb::RGBA8::from(p), rgb::RGBA8::new(9, 17, 41, 127));
-        assert_eq!(Rgba::from(rgb::RGBA8::from(p)), p);
-        assert_eq!(rgb::RGB8::from(p), rgb::RGB8::new(9, 17, 41));
-        assert_eq!(Rgba::from(rgb::RGB8::from(p)), Rgba::rgb(9, 17, 41));
-    }
+    fn palette_validation_and_duplicates() {
+        assert!(Palette::new(Vec::new()).is_err());
+        assert!(Palette::new(vec![[0, 0, 0]; 257]).is_err());
+        assert!(Palette::from_rgb_bytes(&[1, 2]).is_err());
+        assert!(Palette::from_rgb_bytes(&[]).is_err());
 
-    #[cfg(feature = "imgref-interop")]
-    #[test]
-    fn imgref_conversions_only_copy_visible_pixels() {
-        let expected = vec![
-            Rgba::BLACK,
-            Rgba::TRANSPARENT,
-            Rgba::new(1, 2, 3, 127),
-            Rgba::WHITE,
-        ];
-        let mut storage: Vec<_> = expected.iter().copied().map(rgb::RGBA8::from).collect();
-        storage.insert(2, rgb::RGBA8::new(0, 255, 0, 255));
-        let img = imgref::ImgVec::new_stride(storage, 2, 2, 3);
-        assert_eq!(FrameInput::from_imgref(8, img.as_ref()).pixels, expected);
-        assert_eq!(FrameInput::from_imgvec(8, img.clone()).pixels, expected);
-        let composed = ComposedFrame::from((1, 8, img));
-        assert_eq!(composed.pixels, expected);
-        assert_eq!(
-            composed.as_imgref().buf(),
-            composed.clone().into_imgvec().buf()
-        );
-        assert_eq!(
-            FrameInput::from_imgvec(8, composed.into_imgvec()).pixels,
-            expected
-        );
+        // Duplicates and order preserved verbatim
+        let entries = vec![[10, 20, 30], [10, 20, 30], [255, 0, 128]];
+        let pal = Palette::new(entries.clone()).unwrap();
+        assert_eq!(pal.len(), 3);
+        assert_eq!(pal.entries(), &entries[..]);
+        assert_eq!(pal.as_rgb_bytes(), &[10, 20, 30, 10, 20, 30, 255, 0, 128]);
+        assert_eq!(pal.min_bit_depth(), 2);
+        assert_eq!(pal.get(2), Some([255, 0, 128]));
+        assert_eq!(pal.get(3), None);
+
+        let pref = PaletteRef::from_rgb_bytes(pal.as_rgb_bytes()).unwrap();
+        assert_eq!(pref, pal.as_ref());
+        assert_eq!(pref.to_owned(), pal);
     }
 
     #[test]
-    fn rgba_basics() {
-        let pixel = Rgba::rgb(255, 128, 64);
-        assert!(pixel.is_opaque());
-        assert!(!pixel.is_transparent());
-
-        let transparent = Rgba::TRANSPARENT;
-        assert!(transparent.is_transparent());
-        assert!(!transparent.is_opaque());
+    fn palette_min_bit_depth_boundaries() {
+        for (n, expected) in [
+            (1, 1),
+            (2, 1),
+            (3, 2),
+            (4, 2),
+            (5, 4),
+            (16, 4),
+            (17, 8),
+            (256, 8),
+        ] {
+            let p = Palette::new(vec![[0, 0, 0]; n]).unwrap();
+            assert_eq!(p.min_bit_depth(), expected, "n={n}");
+        }
     }
 
     #[test]
-    fn disposal_from_raw() {
+    fn frame_input_rejects_mismatched_lengths() {
+        assert!(FrameInput::from_rgba_bytes(2, 2, 10, &[0u8; 15]).is_err());
+        assert!(FrameInput::from_rgba_bytes(2, 2, 10, &[0u8; 17]).is_err());
+        assert!(FrameInput::from_rgb_bytes(2, 2, 10, &[0u8; 11]).is_err());
+        assert!(FrameInput::from_rgba(0, 2, 10, &[]).is_err());
+        let ok = FrameInput::from_rgba_bytes(2, 2, 10, &[0u8; 16]).unwrap();
+        assert_eq!((ok.width(), ok.height(), ok.delay()), (2, 2, 10));
+    }
+
+    #[test]
+    fn disposal_method_closed_roundtrip() {
         assert_eq!(DisposalMethod::from_raw(0), DisposalMethod::Unspecified);
         assert_eq!(DisposalMethod::from_raw(1), DisposalMethod::Keep);
         assert_eq!(DisposalMethod::from_raw(2), DisposalMethod::Background);
         assert_eq!(DisposalMethod::from_raw(3), DisposalMethod::Previous);
+        assert_eq!(DisposalMethod::from_raw(4), DisposalMethod::Keep);
         assert_eq!(DisposalMethod::from_raw(7), DisposalMethod::Keep);
-    }
-
-    #[test]
-    fn palette_from_rgb() {
-        let bytes = [255, 0, 0, 0, 255, 0, 0, 0, 255];
-        let palette = Palette::from_rgb_bytes(&bytes);
-        assert_eq!(palette.len(), 3);
-        assert_eq!(palette.get(0), Some(Rgba::rgb(255, 0, 0)));
-        assert_eq!(palette.get(1), Some(Rgba::rgb(0, 255, 0)));
-        assert_eq!(palette.get(2), Some(Rgba::rgb(0, 0, 255)));
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn repeat_conversion() {
-        assert_eq!(Repeat::from_gif(gif::Repeat::Infinite), Repeat::Infinite);
-        assert_eq!(Repeat::from_gif(gif::Repeat::Finite(0)), Repeat::Once);
-        assert_eq!(Repeat::from_gif(gif::Repeat::Finite(5)), Repeat::Count(5));
-    }
-
-    #[test]
-    fn composed_frame_get_pixel() {
-        let pixels = vec![
-            Rgba::rgb(255, 0, 0),
-            Rgba::rgb(0, 255, 0),
-            Rgba::rgb(0, 0, 255),
-            Rgba::rgb(255, 255, 255),
-        ];
-        let frame = ComposedFrame::new(0, 2, 2, 10, pixels);
-
-        assert_eq!(frame.get_pixel(0, 0), Some(Rgba::rgb(255, 0, 0)));
-        assert_eq!(frame.get_pixel(1, 0), Some(Rgba::rgb(0, 255, 0)));
-        assert_eq!(frame.get_pixel(0, 1), Some(Rgba::rgb(0, 0, 255)));
-        assert_eq!(frame.get_pixel(1, 1), Some(Rgba::rgb(255, 255, 255)));
-        assert_eq!(frame.get_pixel(2, 2), None);
+        assert_eq!(DisposalMethod::Previous.to_raw(), 3);
     }
 }

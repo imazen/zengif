@@ -12,8 +12,7 @@
 
 #![cfg(feature = "std")]
 
-use enough::Unstoppable;
-use zengif::{Limits, Rgba, decode_gif};
+use zengif::{GifDecoderConfig, Limits, Rgba, decode_gif_with};
 
 /// Build a GIF with a `screen_w`×`screen_h` logical screen containing one
 /// `frame_w`×`frame_h` frame at (`left`, `top`).
@@ -87,10 +86,11 @@ fn sub_screen_gif(
 
 /// Decode and report whether any composited pixel is not fully opaque.
 fn has_transparent_pixels(data: &[u8]) -> bool {
-    let (_, frames, _) = decode_gif(data, Limits::none(), &Unstoppable).expect("must decode");
-    frames
+    let cfg = GifDecoderConfig::new().with_limits(Limits::none());
+    let out = decode_gif_with(data, &cfg, None).expect("must decode");
+    out.frames()
         .iter()
-        .any(|f| f.pixels.iter().any(|p: &Rgba| p.a != 255))
+        .any(|f| f.as_rgba().iter().any(|p: &Rgba| p.a != 255))
 }
 
 /// The premise: a sub-screen frame really does composite to a transparent
@@ -163,16 +163,18 @@ fn corpus_probe_transparency_matches_decoded_pixels() {
             continue;
         }
         let data = std::fs::read(&path).expect("read");
-        let (Ok(probe), Ok((_, frames, _))) = (
+        let cfg = GifDecoderConfig::new().with_limits(Limits::none());
+        let (Ok(probe), Ok(decoded)) = (
             zengif::detect::probe(&data),
-            decode_gif(&data, Limits::none(), &Unstoppable),
+            decode_gif_with(&data, &cfg, None),
         ) else {
             continue; // deliberately malformed fixtures live here too
         };
         checked += 1;
-        let actually_transparent = frames
+        let actually_transparent = decoded
+            .frames()
             .iter()
-            .any(|f| f.pixels.iter().any(|p: &Rgba| p.a != 255));
+            .any(|f| f.as_rgba().iter().any(|p: &Rgba| p.a != 255));
         if actually_transparent {
             assert!(
                 probe.has_transparency,

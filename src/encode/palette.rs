@@ -2,33 +2,7 @@
 
 use alloc::vec::Vec;
 
-use crate::types::Rgba;
-
-/// Strategy for palette selection during encoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum PaletteStrategy {
-    /// Each frame gets its own optimal 256-color palette.
-    ///
-    /// Pros: Best color accuracy per frame.
-    /// Cons: Can cause flickering between frames, larger file size.
-    #[default]
-    PerFrame,
-
-    /// Compute a single shared palette from all frames.
-    ///
-    /// Pros: No flickering, better LZW compression.
-    /// Cons: May lose some color accuracy, requires pre-collecting all frames.
-    ///
-    /// Use `encode_gif_shared_palette` for this strategy.
-    Shared,
-
-    /// Use the provided global palette without re-quantizing.
-    ///
-    /// Best for round-trip encoding when preserving the original palette.
-    /// Falls back to PerFrame if no global palette is set.
-    Global,
-}
+use crate::types::{Rgba, is_gif_transparent};
 
 /// Result of frame differencing analysis.
 #[derive(Debug, Clone)]
@@ -154,23 +128,15 @@ pub(super) fn compute_frame_diff(
 /// Uses a scratch buffer to avoid allocations.
 ///
 /// Returns None if the entire frame has changed (no optimization possible).
-/// Compute RGB RMSE between original RGBA pixels and palette-mapped output.
+/// Compute RGB MSE (squared RMSE) between original RGBA pixels and palette-mapped output.
 ///
-/// Skips fully transparent pixels (alpha == 0) since they're invisible.
-/// Returns RMSE in 0-255 RGB space (0 = perfect, ~5 = invisible, ~20 = visible).
-#[cfg(any(
-    feature = "zenquant",
-    feature = "quantette",
-    feature = "imagequant",
-    feature = "quantizr",
-    feature = "color_quant"
-))]
-pub(super) fn compute_remap_rmse(original: &[Rgba], indices: &[u8], palette_rgb: &[u8]) -> f32 {
+/// Avoids `f64::sqrt` so `no_std` builds need zero `num-traits` / `libm` dependency.
+/// Compare against `threshold * threshold` to check RMSE thresholds.
+pub(super) fn compute_remap_mse(original: &[Rgba], indices: &[u8], palette_rgb: &[u8]) -> f64 {
     let mut total = 0u64;
     let mut count = 0u64;
     for (orig, &idx) in original.iter().zip(indices.iter()) {
-        // Skip transparent pixels — they're invisible
-        if orig.a == 0 {
+        if is_gif_transparent(orig.a) {
             continue;
         }
         let base = idx as usize * 3;
@@ -186,12 +152,26 @@ pub(super) fn compute_remap_rmse(original: &[Rgba], indices: &[u8], palette_rgb:
     if count == 0 {
         return 0.0;
     }
-    let mse = total as f64 / count as f64;
-    #[cfg(feature = "std")]
-    let rmse = mse.sqrt();
-    #[cfg(not(feature = "std"))]
-    let rmse = num_traits::Float::sqrt(mse);
-    rmse as f32
+    total as f64 / count as f64
+}
+
+/// Pure-Rust IEEE-754 `f64` square root (works in `no_std` without `libm`/`num-traits`).
+#[inline]
+pub(super) fn sqrt_f64(x: f64) -> f64 {
+    if x <= 0.0 || !x.is_finite() {
+        return 0.0;
+    }
+    let mut g = f64::from_bits((x.to_bits() >> 1) + (0x3ff0_0000_0000_0000 >> 1));
+    for _ in 0..6 {
+        g = 0.5 * (g + x / g);
+    }
+    g
+}
+
+/// Compute RGB RMSE between original RGBA pixels and palette-mapped output.
+#[inline]
+pub(super) fn compute_remap_rmse(original: &[Rgba], indices: &[u8], palette_rgb: &[u8]) -> f32 {
+    sqrt_f64(compute_remap_mse(original, indices, palette_rgb)) as f32
 }
 
 /// Resolve a palette index to its displayed RGBA on a GIF canvas.
@@ -217,13 +197,6 @@ pub(super) fn indexed_pixel_rgba(
 }
 
 /// Find an unused entry index inside a local palette, if any.
-#[cfg(any(
-    feature = "zenquant",
-    feature = "quantette",
-    feature = "imagequant",
-    feature = "quantizr",
-    feature = "color_quant"
-))]
 pub(super) fn find_unused_palette_slot(pixels: &[u8], palette_len: usize) -> Option<u8> {
     let entries = palette_len.min(256);
     if entries == 0 {

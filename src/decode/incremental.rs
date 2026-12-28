@@ -1,34 +1,22 @@
-//! Shared byte-fed decoder.
+//! Shared byte-fed incremental GIF decoder (`'static`, no stored `Pulse`).
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::{mem, ops::Range};
-use enough::Stop;
+use how_far::Pulse;
 use whereat::at;
 use zenpixels::PixelView;
 
+#[cfg(feature = "std")]
+use crate::RawFrame;
 use crate::screen::frame_overhangs;
+use crate::stats::Stats;
 use crate::{
-    ComposedFrame, DisposalMethod, FrameBounds, GifError, Limits, Metadata, Palette, RawFrame,
-    Result, Screen, Stats, gif,
+    ComposedFrame, DisposalMethod, FrameBounds, GifError, Limits, Metadata, Palette, RawFrameRef,
+    Result, Screen, gif,
 };
 
 const HEADER_LEN: usize = 13;
 const POLL_BYTES: usize = 8192;
-
-pub(super) enum DecodeStop<'a> {
-    Borrowed(&'a dyn Stop),
-    Owned(Arc<dyn Stop>),
-}
-
-impl Stop for DecodeStop<'_> {
-    fn check(&self) -> core::result::Result<(), enough::StopReason> {
-        match self {
-            Self::Borrowed(stop) => stop.check(),
-            Self::Owned(stop) => stop.check(),
-        }
-    }
-}
 
 /// Boundary reached while advancing a byte-fed GIF decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +26,7 @@ pub enum DecodeEvent {
     NeedInput,
     /// Canvas dimensions and initial metadata are available.
     Header,
-    /// A composed frame is ready to borrow.
+    /// A frame is ready to borrow (`frame()` in composited mode, `raw_frame()` in either mode).
     Frame {
         /// Zero-based frame number.
         index: usize,
@@ -47,6 +35,34 @@ pub enum DecodeEvent {
     },
     /// The GIF trailer was reached and metadata is complete.
     Done,
+}
+
+/// Result of advancing [`IncrementalDecoder::push`] (replaces raw `(usize, DecodeEvent)` tuple).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PushOutcome {
+    consumed: usize,
+    event: DecodeEvent,
+}
+
+impl PushOutcome {
+    pub(crate) const fn new(consumed: usize, event: DecodeEvent) -> Self {
+        Self { consumed, event }
+    }
+
+    /// Number of input bytes consumed from the offered slice.
+    #[inline]
+    #[must_use]
+    pub const fn consumed(&self) -> usize {
+        self.consumed
+    }
+
+    /// Boundary event reached by this push.
+    #[inline]
+    #[must_use]
+    pub const fn event(&self) -> DecodeEvent {
+        self.event
+    }
 }
 
 struct FramePixels {
@@ -88,27 +104,44 @@ impl FramePixels {
     }
 }
 
-/// Incremental GIF decoder with a reusable native zenpixels canvas.
+/// Metadata retained for the latest decoded raw frame so `raw_frame()` can borrow zero-copy.
+struct LastRawFrame {
+    index: usize,
+    left: u16,
+    top: u16,
+    width: u16,
+    height: u16,
+    delay: u16,
+    disposal: DisposalMethod,
+    transparent_index: Option<u8>,
+    needs_user_input: bool,
+    interlaced: bool,
+    local_palette: Option<Palette>,
+    len: usize,
+}
+
+/// Incremental GIF decoder (`'static`, no stored `Pulse`).
 ///
-/// Supply file bytes in order using `push`. The decoder retains parser and
-/// frame state, and callers can reuse input buffers once their bytes are
-/// consumed. A composed frame can be borrowed until the next call to `push`.
-/// Frames that extend past the logical screen are clipped during compositing
-/// by default. Use [`Limits::with_frame_bounds`] to reject those frames.
-/// Limits still apply to each frame's full declared dimensions.
-pub struct IncrementalDecoder<'a> {
+/// Supply file bytes in order using [`Self::push`]. Every work call accepts an
+/// optional [`Pulse`] for cooperative cancellation without tying the decoder's
+/// lifetime to a request token.
+///
+/// Construct with [`Self::new`] for composited RGBA frames (`frame()` + `raw_frame()`)
+/// or [`Self::new_raw`] for raw wire-level indexed frames only (`raw_frame()`, skipping
+/// RGBA `Screen` allocation).
+pub struct IncrementalDecoder {
     parser: gif::Parser,
     header: [u8; HEADER_LEN],
     bytes_read: u64,
     bytes_decompressed: u64,
+    composite: bool,
     screen: Option<Screen>,
     metadata: Option<Metadata>,
     frame: Option<FramePixels>,
-    last_palette: Option<Palette>,
+    last_raw: Option<LastRawFrame>,
     pixel_buffer: Vec<u8>,
     limits: Limits,
     stats: Stats,
-    stop: DecodeStop<'a>,
     duration_ms: u64,
     frame_count: usize,
     frame_ready: bool,
@@ -116,20 +149,20 @@ pub struct IncrementalDecoder<'a> {
     failed: bool,
 }
 
-impl<'a> IncrementalDecoder<'a> {
-    /// Create a decoder with bounds and a cooperative cancellation source.
-    pub fn new(limits: Limits, stop: &'a dyn Stop) -> Self {
-        Self::with_stop(limits, DecodeStop::Borrowed(stop))
+impl IncrementalDecoder {
+    /// Create a composited incremental decoder (provides both [`Self::frame`] and [`Self::raw_frame`]).
+    #[must_use]
+    pub fn new(limits: Limits) -> Self {
+        Self::with_mode(limits, true)
     }
 
-    pub(crate) fn with_owned_stop(
-        limits: Limits,
-        stop: Arc<dyn Stop>,
-    ) -> IncrementalDecoder<'static> {
-        IncrementalDecoder::with_stop(limits, DecodeStop::Owned(stop))
+    /// Create a raw-only incremental decoder (provides [`Self::raw_frame`] and skips RGBA canvas allocation).
+    #[must_use]
+    pub fn new_raw(limits: Limits) -> Self {
+        Self::with_mode(limits, false)
     }
 
-    pub(super) fn with_stop(limits: Limits, stop: DecodeStop<'a>) -> Self {
+    fn with_mode(limits: Limits, composite: bool) -> Self {
         let mut options = gif::DecodeOptions::new();
         options.allow_unknown_blocks(true);
         options.set_comment_limit(limits.max_memory);
@@ -141,14 +174,14 @@ impl<'a> IncrementalDecoder<'a> {
             header: [0; HEADER_LEN],
             bytes_read: 0,
             bytes_decompressed: 0,
+            composite,
             screen: None,
             metadata: None,
             frame: None,
-            last_palette: None,
+            last_raw: None,
             pixel_buffer: Vec::new(),
             limits,
             stats: Stats::new(),
-            stop,
             duration_ms: 0,
             frame_count: 0,
             frame_ready: false,
@@ -157,50 +190,31 @@ impl<'a> IncrementalDecoder<'a> {
         }
     }
 
-    /// Advance to the next event, returning how many input bytes were consumed.
+    /// Advance to the next event, returning consumed bytes and the event reached.
     ///
     /// On `Header` or `Frame`, call again with the unconsumed suffix after
     /// handling the event. On `NeedInput`, supply more bytes or call
     /// [`Self::finish`] at EOF. On `Done`, the consumed length ends at the
     /// GIF trailer. After an error the decoder is terminal.
-    pub fn push(&mut self, bytes: &[u8]) -> Result<(usize, DecodeEvent)> {
-        self.push_with_stop(bytes, None)
-    }
-
-    pub(crate) fn push_with_stop(
-        &mut self,
-        bytes: &[u8],
-        stop: Option<&dyn Stop>,
-    ) -> Result<(usize, DecodeEvent)> {
+    pub fn push(&mut self, bytes: &[u8], pulse: Option<&dyn Pulse>) -> Result<PushOutcome> {
         if self.failed {
             return Err(at!(GifError::InvalidDecoderState {
                 message: "GIF decoder failed"
             }));
         }
         if self.finished {
-            return Ok((0, DecodeEvent::Done));
+            return Ok(PushOutcome::new(0, DecodeEvent::Done));
         }
-        let result = self.advance(bytes, stop);
+        let active = pulse.unwrap_or(&how_far::NoPulse);
+        let result = self.advance(bytes, active);
         self.failed = result.is_err();
         result
     }
 
-    #[cfg(feature = "std")]
-    pub(super) fn check_stop(&self) -> Result<()> {
-        self.stop
+    fn advance(&mut self, bytes: &[u8], pulse: &dyn Pulse) -> Result<PushOutcome> {
+        pulse
             .check()
-            .map_err(|reason| at!(GifError::Cancelled(reason)))
-    }
-
-    fn advance(&mut self, bytes: &[u8], stop: Option<&dyn Stop>) -> Result<(usize, DecodeEvent)> {
-        let check = |retained: &dyn Stop| {
-            retained.check()?;
-            if let Some(stop) = stop {
-                stop.check()?;
-            }
-            Ok(())
-        };
-        check(&self.stop).map_err(|reason| at!(GifError::Cancelled(reason)))?;
+            .map_err(|reason| at!(GifError::Cancelled(reason)))?;
         self.frame_ready = false;
         let start = self.bytes_read;
 
@@ -211,7 +225,7 @@ impl<'a> IncrementalDecoder<'a> {
             self.header[offset..offset + len].copy_from_slice(&bytes[..len]);
             self.bytes_read += len as u64;
             if self.bytes_read < HEADER_LEN as u64 {
-                return Ok((len, DecodeEvent::NeedInput));
+                return Ok(PushOutcome::new(len, DecodeEvent::NeedInput));
             }
             let (width, height) = header_dimensions(&self.header)?;
             self.limits.check_dimensions(width, height)?;
@@ -226,10 +240,12 @@ impl<'a> IncrementalDecoder<'a> {
             let offset = (self.bytes_read - start) as usize;
             let rest = &bytes[offset..];
             if rest.is_empty() {
-                return Ok((offset, DecodeEvent::NeedInput));
+                return Ok(PushOutcome::new(offset, DecodeEvent::NeedInput));
             }
             if self.bytes_read == poll_at {
-                check(&self.stop).map_err(|reason| at!(GifError::Cancelled(reason)))?;
+                pulse
+                    .check()
+                    .map_err(|reason| at!(GifError::Cancelled(reason)))?;
                 poll_at = self.bytes_read + POLL_BYTES as u64;
             }
             let cap = self.limits.max_file_size.unwrap_or(u64::MAX);
@@ -269,7 +285,7 @@ impl<'a> IncrementalDecoder<'a> {
                     {
                         continue;
                     }
-                    self.compose_frame()?
+                    self.finish_frame()?
                 }
                 gif::Decoded::DataEnd if self.frame.is_some() => {
                     return Err(at!(GifError::UnexpectedEof));
@@ -285,7 +301,10 @@ impl<'a> IncrementalDecoder<'a> {
                 }
                 _ => continue,
             };
-            return Ok(((self.bytes_read - start) as usize, boundary));
+            return Ok(PushOutcome::new(
+                (self.bytes_read - start) as usize,
+                boundary,
+            ));
         }
     }
 
@@ -293,7 +312,11 @@ impl<'a> IncrementalDecoder<'a> {
     ///
     /// A missing trailer is accepted after a complete frame. A partial frame
     /// is reported as incomplete input.
-    pub fn finish(&mut self) -> Result<()> {
+    pub fn finish(&mut self, pulse: Option<&dyn Pulse>) -> Result<()> {
+        if let Some(p) = pulse {
+            p.check()
+                .map_err(|reason| at!(GifError::Cancelled(reason)))?;
+        }
         if self.finished {
             return Ok(());
         }
@@ -312,35 +335,55 @@ impl<'a> IncrementalDecoder<'a> {
     }
 
     /// Metadata collected so far, available after the header event.
+    #[must_use]
     pub fn metadata(&self) -> Option<&Metadata> {
         self.metadata.as_ref()
     }
 
-    /// Borrow the latest frame as a native zenpixels view.
+    /// Borrow the latest composited frame as a native zenpixels view.
+    ///
+    /// Always returns `None` when constructed with [`Self::new_raw`].
+    #[must_use]
     pub fn frame(&self) -> Option<PixelView<'_>> {
-        self.frame_ready
-            .then(|| self.screen.as_ref().expect("frame canvas").canvas_view())
+        if !self.frame_ready {
+            return None;
+        }
+        self.screen.as_ref().map(Screen::canvas_view)
     }
 
-    /// Memory statistics for the decoder.
-    pub fn stats(&self) -> &Stats {
+    /// Borrow the latest wire-level pre-indexed frame zero-copy.
+    #[must_use]
+    pub fn raw_frame(&self) -> Option<RawFrameRef<'_>> {
+        if !self.frame_ready {
+            return None;
+        }
+        let raw = self.last_raw.as_ref()?;
+        Some(RawFrameRef {
+            index: raw.index,
+            left: raw.left,
+            top: raw.top,
+            width: raw.width,
+            height: raw.height,
+            delay: raw.delay,
+            disposal: raw.disposal,
+            transparent_index: raw.transparent_index,
+            needs_user_input: raw.needs_user_input,
+            interlaced: raw.interlaced,
+            local_palette: raw.local_palette.as_ref().map(Palette::as_ref),
+            indices: &self.pixel_buffer[..raw.len],
+        })
+    }
+
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn stats(&self) -> &Stats {
         &self.stats
     }
 
-    #[cfg(feature = "std")]
-    pub(super) fn into_stats(self) -> Stats {
-        self.stats
-    }
-
-    pub(super) fn finish_output(
-        self,
-        frames: Vec<ComposedFrame>,
-    ) -> (Metadata, Vec<ComposedFrame>, Stats) {
-        (
-            self.metadata.expect("decoded GIF header"),
+    pub(super) fn finish_output(self, frames: Vec<ComposedFrame>) -> crate::GifDecodeOutput {
+        crate::GifDecodeOutput {
+            metadata: self.metadata.expect("decoded GIF header"),
             frames,
-            self.stats,
-        )
+        }
     }
 
     pub(super) fn frame_count(&self) -> usize {
@@ -379,19 +422,22 @@ impl<'a> IncrementalDecoder<'a> {
         delay: u16,
         take: bool,
     ) -> Result<ComposedFrame> {
+        let last_palette = self
+            .last_raw
+            .as_ref()
+            .and_then(|r| r.local_palette.as_ref());
         let screen = self.screen.as_mut().expect("frame canvas");
         if take {
             self.frame_ready = false;
-            Ok(screen.take_composed(index, delay, self.last_palette.as_ref(), &self.stats))
+            Ok(screen.take_composed(index, delay, last_palette, &self.stats))
         } else {
-            screen.copy_composed(
-                index,
-                delay,
-                self.last_palette.as_ref(),
-                &self.stats,
-                &self.limits,
-            )
+            screen.copy_composed(index, delay, last_palette, &self.stats, &self.limits)
         }
+    }
+
+    #[cfg(feature = "std")]
+    pub(super) fn clone_raw_frame(&self) -> Option<RawFrame> {
+        self.raw_frame().map(|r| r.to_owned())
     }
 
     fn update_comment_limit(&mut self) {
@@ -404,18 +450,25 @@ impl<'a> IncrementalDecoder<'a> {
 
     fn open_canvas(&mut self) -> Result<()> {
         let (width, height) = header_dimensions(&self.header)?;
-        let global_palette = self.parser.global_palette().map(Palette::from_rgb_bytes);
+        let global_palette = self
+            .parser
+            .global_palette()
+            .filter(|b| b.len() >= 3)
+            .map(Palette::from_rgb_bytes)
+            .transpose()?;
         let background_color_index = self.parser.bg_color();
         let (comments, comment_bytes) = self.parser.take_comments();
         self.stats.try_alloc(comment_bytes as usize, &self.limits)?;
-        self.screen = Some(Screen::new(
-            width,
-            height,
-            global_palette.clone(),
-            background_color_index,
-            &self.stats,
-            &self.limits,
-        )?);
+        if self.composite {
+            self.screen = Some(Screen::new_with_stats(
+                width,
+                height,
+                global_palette.clone(),
+                background_color_index,
+                &self.stats,
+                &self.limits,
+            )?);
+        }
         let par = self.header[12];
         self.metadata = Some(Metadata {
             width,
@@ -425,7 +478,7 @@ impl<'a> IncrementalDecoder<'a> {
             repeat: crate::Repeat::from_gif(self.parser.repeat()),
             frame_count: 0,
             comments,
-            pixel_aspect_ratio: (par != 0).then(|| (f32::from(par) + 15.0) / 64.0),
+            pixel_aspect_ratio_raw: par,
         });
         self.pixel_buffer = crate::alloc_util::alloc_zeroed(
             self.limits.alloc_pref,
@@ -455,7 +508,6 @@ impl<'a> IncrementalDecoder<'a> {
         if size > self.pixel_buffer.len() {
             let additional = size - self.pixel_buffer.len();
             self.stats.try_alloc(additional, &self.limits)?;
-            // Geometric growth would request more memory than was budgeted.
             if crate::alloc_util::resolve_fallible(self.limits.alloc_pref, true) {
                 if self.pixel_buffer.try_reserve_exact(additional).is_err() {
                     self.stats.track_dealloc(additional);
@@ -511,39 +563,64 @@ impl<'a> IncrementalDecoder<'a> {
         Ok(())
     }
 
-    fn compose_frame(&mut self) -> Result<DecodeEvent> {
-        let info = self
+    fn finish_frame(&mut self) -> Result<DecodeEvent> {
+        let mut info = self
             .frame
             .take()
             .expect("frame metadata precedes pixels")
             .info;
-        self.bytes_decompressed += u64::from(info.width) * u64::from(info.height);
+        let pixel_count = usize::from(info.width) * usize::from(info.height);
+        self.bytes_decompressed += pixel_count as u64;
         self.limits
             .check_decompression_ratio(self.bytes_read, self.bytes_decompressed)?;
         self.duration_ms += u64::from(info.delay) * 10;
         self.limits.check_animation_duration(self.duration_ms)?;
-        let frame = RawFrame {
-            index: self.frame_count,
+
+        let local_palette = info
+            .palette
+            .as_deref()
+            .filter(|b| b.len() >= 3)
+            .map(Palette::from_rgb_bytes)
+            .transpose()?;
+        let index = self.frame_count;
+        let delay = info.delay;
+        let disposal = DisposalMethod::from_gif(info.dispose);
+
+        let raw_ref = RawFrameRef {
+            index,
             left: info.left,
             top: info.top,
             width: info.width,
             height: info.height,
-            delay: info.delay,
-            disposal: DisposalMethod::from_gif(info.dispose),
-            transparent: info.transparent,
+            delay,
+            disposal,
+            transparent_index: info.transparent,
             needs_user_input: info.needs_user_input,
             interlaced: info.interlaced,
-            palette: info.palette.as_deref().map(Palette::from_rgb_bytes),
-            pixels: mem::take(&mut self.pixel_buffer),
+            local_palette: local_palette.as_ref().map(Palette::as_ref),
+            indices: &self.pixel_buffer[..pixel_count],
         };
-        let result = self
-            .screen
-            .as_mut()
-            .expect("GIF canvas")
-            .process_frame_in_place(&frame, &self.stats, &self.limits);
-        self.pixel_buffer = frame.pixels;
-        let (index, delay) = result?;
-        self.last_palette = frame.palette;
+
+        if let Some(screen) = self.screen.as_mut() {
+            let _step =
+                screen.process_frame_in_place_with_stats(raw_ref, &self.stats, &self.limits)?;
+        }
+
+        self.last_raw = Some(LastRawFrame {
+            index,
+            left: info.left,
+            top: info.top,
+            width: info.width,
+            height: info.height,
+            delay,
+            disposal,
+            transparent_index: info.transparent,
+            needs_user_input: info.needs_user_input,
+            interlaced: info.interlaced,
+            local_palette,
+            len: pixel_count,
+        });
+        let _ = mem::take(&mut info.palette);
         self.frame_count += 1;
         self.frame_ready = true;
         Ok(DecodeEvent::Frame { index, delay })

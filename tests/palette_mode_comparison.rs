@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
-use zengif::{Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat, Unstoppable};
+use zengif::{Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Repeat};
 
 struct PaletteTestResult {
     name: String,
@@ -23,13 +23,12 @@ fn test_gif(path: &Path) -> Option<PaletteTestResult> {
     let name = path.file_name()?.to_string_lossy().to_string();
     let data = fs::read(path).ok()?;
 
-    // Decode
     let cursor = std::io::Cursor::new(&data);
-    let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).ok()?;
+    let mut decoder = Decoder::new(cursor, Limits::none(), None).ok()?;
     let metadata = decoder.metadata().clone();
 
     let mut frames = Vec::new();
-    while let Some(frame) = decoder.next_frame().ok()? {
+    while let Some(frame) = decoder.next_frame(None).ok()? {
         frames.push(frame);
     }
 
@@ -37,52 +36,33 @@ fn test_gif(path: &Path) -> Option<PaletteTestResult> {
         return None;
     }
 
-    let width = metadata.width;
-    let height = metadata.height;
+    let width = metadata.width();
+    let height = metadata.height();
     let frame_count = frames.len();
 
-    // Prepare frame inputs
-    let frame_inputs: Vec<FrameInput> = frames
+    let frame_inputs: Vec<FrameInput<'_>> = frames
         .iter()
-        .map(|f| FrameInput::new(width, height, f.delay, f.pixels.clone()))
+        .map(|f| FrameInput::from_rgba(width, height, f.delay(), f.as_rgba()).unwrap())
         .collect();
 
-    // Test 1: Shared palette
     let start = Instant::now();
-    let output_shared = {
-        let config = EncoderConfig::new()
-            .repeat(Repeat::Infinite)
-            .shared_palette(true);
-        let limits = Limits::none();
-        let mut encoder = EncodeRequest::new(&config, width, height)
-            .limits(&limits)
-            .stop(&Unstoppable)
-            .build()
-            .ok()?;
-        for frame in &frame_inputs {
-            encoder.add_frame(frame.clone()).ok()?;
-        }
-        encoder.finish().ok()?
-    };
+    let cfg_shared = EncoderConfig::new()
+        .with_repeat(Repeat::Infinite)
+        .with_shared_palette(true)
+        .with_limits(Limits::none());
+    let output_shared = EncodeRequest::new(&cfg_shared)
+        .encode_frames(&frame_inputs)
+        .ok()?;
     let time_shared = start.elapsed();
 
-    // Test 2: Per-frame palette
     let start = Instant::now();
-    let output_perframe = {
-        let config = EncoderConfig::new()
-            .repeat(Repeat::Infinite)
-            .shared_palette(false);
-        let limits = Limits::none();
-        let mut encoder = EncodeRequest::new(&config, width, height)
-            .limits(&limits)
-            .stop(&Unstoppable)
-            .build()
-            .ok()?;
-        for frame in &frame_inputs {
-            encoder.add_frame(frame.clone()).ok()?;
-        }
-        encoder.finish().ok()?
-    };
+    let cfg_perframe = EncoderConfig::new()
+        .with_repeat(Repeat::Infinite)
+        .with_shared_palette(false)
+        .with_limits(Limits::none());
+    let output_perframe = EncodeRequest::new(&cfg_perframe)
+        .encode_frames(&frame_inputs)
+        .ok()?;
     let time_perframe = start.elapsed();
 
     Some(PaletteTestResult {
@@ -91,8 +71,8 @@ fn test_gif(path: &Path) -> Option<PaletteTestResult> {
         height,
         frame_count,
         original_size: data.len(),
-        shared_size: output_shared.len(),
-        perframe_size: output_perframe.len(),
+        shared_size: output_shared.data().len(),
+        perframe_size: output_perframe.data().len(),
         shared_time_ms: time_shared.as_millis() as u64,
         perframe_time_ms: time_perframe.as_millis() as u64,
     })

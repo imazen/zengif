@@ -6,7 +6,7 @@ use zencodec::resources::AllocPreference;
 use zencodec::{ErrorCategory, ResourceLimits};
 use zengif::{
     DecodeEvent, FrameBounds, GifDecoderConfig, GifError, IncrementalDecoder, Limits, Rgba,
-    Unstoppable, decode_gif,
+    decode_gif, decode_gif_with,
 };
 
 const BLUE: Rgba = Rgba::rgb(0, 0, 255);
@@ -57,24 +57,27 @@ fn expected_clip(screen: (u16, u16), left: u16, top: u16) -> Vec<Rgba> {
 }
 
 fn assert_clipped(screen: (u16, u16), data: &[u8], expected: &[Vec<Rgba>]) {
-    let (metadata, composed, _) = decode_gif(data, Limits::default(), &Unstoppable).unwrap();
-    assert_eq!((metadata.width, metadata.height), screen);
-    assert_eq!(composed.len(), expected.len());
-    for (actual, expected) in composed.iter().zip(expected) {
+    let decoded = decode_gif(data).unwrap();
+    assert_eq!(
+        (decoded.metadata().width(), decoded.metadata().height()),
+        screen
+    );
+    assert_eq!(decoded.frames().len(), expected.len());
+    for (actual, expected) in decoded.frames().iter().zip(expected) {
         assert_eq!(
-            (actual.width, actual.height, actual.delay),
+            (actual.width(), actual.height(), actual.delay()),
             (screen.0, screen.1, 7)
         );
-        assert_eq!(&actual.pixels, expected);
+        assert_eq!(actual.as_rgba(), expected.as_slice());
     }
 
-    let mut decoder = IncrementalDecoder::new(Limits::default(), &Unstoppable);
+    let mut decoder = IncrementalDecoder::new(Limits::default());
     let mut count = 0;
     for mut chunk in data.chunks(3) {
         while !chunk.is_empty() {
-            let (used, event) = decoder.push(chunk).unwrap();
-            chunk = &chunk[used..];
-            if let DecodeEvent::Frame { index, delay } = event {
+            let outcome = decoder.push(chunk, None).unwrap();
+            chunk = &chunk[outcome.consumed()..];
+            if let DecodeEvent::Frame { index, delay } = outcome.event() {
                 let view = decoder.frame().unwrap();
                 assert_eq!(
                     (view.width(), view.height()),
@@ -89,7 +92,7 @@ fn assert_clipped(screen: (u16, u16), data: &[u8], expected: &[Vec<Rgba>]) {
             }
         }
     }
-    decoder.finish().unwrap();
+    decoder.finish(None).unwrap();
     assert_eq!(count, expected.len());
 
     let mut adapter = GifDecoderConfig::new()
@@ -110,11 +113,14 @@ fn assert_clipped(screen: (u16, u16), data: &[u8], expected: &[Vec<Rgba>]) {
 
     #[cfg(feature = "std")]
     {
-        let mut reader = zengif::Decoder::new(data, Limits::default(), &Unstoppable).unwrap();
+        let mut reader = zengif::Decoder::new(data, Limits::default(), None).unwrap();
         for expected in expected {
-            assert_eq!(&reader.next_frame().unwrap().unwrap().pixels, expected);
+            assert_eq!(
+                reader.next_frame(None).unwrap().unwrap().as_rgba(),
+                expected.as_slice()
+            );
         }
-        assert!(reader.next_frame().unwrap().is_none());
+        assert!(reader.next_frame(None).unwrap().is_none());
     }
 }
 
@@ -140,13 +146,13 @@ fn strict_bounds_accept_screen_edges_and_reject_overhang_before_buffer_growth() 
     let screen = (4, 4);
     let limits = Limits::default().with_frame_bounds(FrameBounds::Strict);
     let data = gif(screen, &[frame(0, 0, 4, 4), frame(3, 3, 64, 64)]);
-    let mut decoder = IncrementalDecoder::new(limits.clone(), &Unstoppable);
-    let (header, event) = decoder.push(&data).unwrap();
-    assert_eq!(event, DecodeEvent::Header);
-    let (used, event) = decoder.push(&data[header..]).unwrap();
-    assert_eq!(event, DecodeEvent::Frame { index: 0, delay: 7 });
-    let remaining = &data[header + used..];
-    let error = decoder.push(remaining).unwrap_err();
+    let mut decoder = IncrementalDecoder::new(limits.clone());
+    let out1 = decoder.push(&data, None).unwrap();
+    assert_eq!(out1.event(), DecodeEvent::Header);
+    let out2 = decoder.push(&data[out1.consumed()..], None).unwrap();
+    assert_eq!(out2.event(), DecodeEvent::Frame { index: 0, delay: 7 });
+    let remaining = &data[out1.consumed() + out2.consumed()..];
+    let error = decoder.push(remaining, None).unwrap_err();
     assert!(matches!(
         error.error(),
         GifError::InvalidFrameBounds {
@@ -158,20 +164,18 @@ fn strict_bounds_accept_screen_edges_and_reject_overhang_before_buffer_growth() 
             canvas_height: 4,
         }
     ));
-    assert_eq!(decoder.stats().peak(), 80);
+    let dec_cfg = GifDecoderConfig::new().with_limits(limits.clone());
     assert!(matches!(
-        decode_gif(&data, limits.clone(), &Unstoppable)
-            .unwrap_err()
-            .error(),
+        decode_gif_with(&data, &dec_cfg, None).unwrap_err().error(),
         GifError::InvalidFrameBounds { .. }
     ));
 
     #[cfg(feature = "std")]
     {
-        let mut reader = zengif::Decoder::new(data.as_slice(), limits, &Unstoppable).unwrap();
-        assert!(reader.next_frame().unwrap().is_some());
+        let mut reader = zengif::Decoder::new(data.as_slice(), limits, None).unwrap();
+        assert!(reader.next_frame(None).unwrap().is_some());
         assert!(matches!(
-            reader.next_frame().unwrap_err().error(),
+            reader.next_frame(None).unwrap_err().error(),
             GifError::InvalidFrameBounds { .. }
         ));
     }
@@ -258,7 +262,7 @@ fn oversized_declared_frames_hit_limits_before_index_buffer_growth() {
         let data = oversized_descriptor(first);
         let limit_cases = [
             (
-                Limits::none().max_dimensions(1024, u16::MAX),
+                Limits::none().with_max_dimensions(1024, u16::MAX),
                 GifError::DimensionsTooLarge {
                     width: 5000,
                     height: 5000,
@@ -267,7 +271,7 @@ fn oversized_declared_frames_hit_limits_before_index_buffer_growth() {
                 },
             ),
             (
-                Limits::none().max_dimensions(u16::MAX, 1024),
+                Limits::none().with_max_dimensions(u16::MAX, 1024),
                 GifError::DimensionsTooLarge {
                     width: 5000,
                     height: 5000,
@@ -276,14 +280,14 @@ fn oversized_declared_frames_hit_limits_before_index_buffer_growth() {
                 },
             ),
             (
-                Limits::none().max_total_pixels(4096),
+                Limits::none().with_max_total_pixels(4096),
                 GifError::TotalPixelsTooLarge {
                     pixels: 25_000_000,
                     max_pixels: 4096,
                 },
             ),
             (
-                Limits::none().max_memory(4096),
+                Limits::none().with_max_memory(4096),
                 GifError::MemoryLimitExceeded {
                     current: 25_000_064,
                     limit: 4096,
@@ -291,22 +295,21 @@ fn oversized_declared_frames_hit_limits_before_index_buffer_growth() {
             ),
         ];
         for (limits, expected) in limit_cases {
-            let mut decoder = IncrementalDecoder::new(limits, &Unstoppable);
-            let (header, event) = decoder.push(&data).unwrap();
-            assert_eq!(event, DecodeEvent::Header);
-            let mut rest = &data[header..];
+            let mut decoder = IncrementalDecoder::new(limits);
+            let out1 = decoder.push(&data, None).unwrap();
+            assert_eq!(out1.event(), DecodeEvent::Header);
+            let mut rest = &data[out1.consumed()..];
             if !first {
-                let (consumed, event) = decoder.push(rest).unwrap();
-                assert_eq!(event, DecodeEvent::Frame { index: 0, delay: 7 });
-                rest = &rest[consumed..];
+                let out2 = decoder.push(rest, None).unwrap();
+                assert_eq!(out2.event(), DecodeEvent::Frame { index: 0, delay: 7 });
+                rest = &rest[out2.consumed()..];
             }
-            let error = decoder.push(rest).unwrap_err();
+            let error = decoder.push(rest, None).unwrap_err();
             assert_eq!(
                 std::mem::discriminant(error.error()),
                 std::mem::discriminant(&expected)
             );
             assert_eq!(error.error().to_string(), expected.to_string());
-            assert_eq!(decoder.stats().peak(), 80);
         }
     }
 }
@@ -334,18 +337,18 @@ fn clipped_frames_still_require_nonzero_geometry_and_complete_image_data() {
     let one_pixel = gif((4, 4), &[frame(0, 0, 1, 1)]);
     let mut zero_screen = one_pixel.clone();
     zero_screen[6..8].fill(0);
-    let error = decode_gif(&zero_screen, Limits::default(), &Unstoppable).unwrap_err();
+    let error = decode_gif(&zero_screen).unwrap_err();
     assert!(matches!(error.error(), GifError::InvalidScreenDescriptor));
 
     let descriptor = one_pixel.iter().position(|&b| b == 0x2c).unwrap();
     let mut zero_frame = one_pixel.clone();
     zero_frame[descriptor + 5..descriptor + 7].fill(0);
-    let error = decode_gif(&zero_frame, Limits::default(), &Unstoppable).unwrap_err();
+    let error = decode_gif(&zero_frame).unwrap_err();
     assert!(matches!(error.error(), GifError::ZeroDimensionFrame { .. }));
 
     let mut truncated = one_pixel;
     truncated[descriptor + 5..descriptor + 7].copy_from_slice(&64u16.to_le_bytes());
-    let error = decode_gif(&truncated, Limits::default(), &Unstoppable).unwrap_err();
+    let error = decode_gif(&truncated).unwrap_err();
     assert!(matches!(error.error(), GifError::UnexpectedEof));
 }
 

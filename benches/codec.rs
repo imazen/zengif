@@ -3,19 +3,17 @@
 use std::hint::black_box;
 use zenbench::criterion_compat::*;
 use zenbench::{criterion_group, criterion_main};
-use zengif::{
-    Decoder, EncodeRequest, EncoderConfig, FrameInput, Limits, Palette, Repeat, Rgba, Unstoppable,
-};
+use zengif::{Decoder, Encoder, EncoderConfig, FrameInput, Limits, Palette, Repeat, Rgba};
 
 /// Simple 4-color palette for benchmarking.
 fn benchmark_palette() -> Palette {
-    Palette::from_rgba(vec![
-        Rgba::rgb(255, 0, 0),   // Red
-        Rgba::rgb(0, 255, 0),   // Green
-        Rgba::rgb(0, 0, 255),   // Blue
-        Rgba::rgb(255, 255, 0), // Yellow
-        Rgba::TRANSPARENT,      // Transparent
+    Palette::new(vec![
+        [255, 0, 0],   // Red
+        [0, 255, 0],   // Green
+        [0, 0, 255],   // Blue
+        [255, 255, 0], // Yellow
     ])
+    .unwrap()
 }
 
 /// Create a synthetic GIF with solid color frames for benchmarking.
@@ -28,35 +26,31 @@ fn create_test_gif(width: u16, height: u16, frame_count: usize) -> Vec<u8> {
     ];
     let palette = benchmark_palette();
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
-    let limits = Limits::none();
-    let mut encoder = EncodeRequest::new(&config, width, height)
-        .limits(&limits)
-        .stop(&Unstoppable)
-        .build()
-        .unwrap();
+    let config = EncoderConfig::new()
+        .with_repeat(Repeat::Infinite)
+        .with_limits(Limits::none());
+    let mut encoder = Encoder::new(width, height, config).unwrap();
 
     for i in 0..frame_count {
         let color = colors[i % colors.len()];
         let pixels: Vec<Rgba> = (0..width as usize * height as usize)
             .map(|_| color)
             .collect();
-        let frame = FrameInput::with_palette(width, height, 10, pixels, palette.clone());
-        encoder.add_frame(frame).unwrap();
+        let frame = FrameInput::from_rgba(width, height, 10, &pixels)
+            .unwrap()
+            .with_remap_palette(palette.as_ref());
+        encoder.add_frame(frame, None).unwrap();
     }
-    encoder.finish().unwrap()
+    encoder.finish(None).unwrap().into_vec()
 }
 
 /// Create a GIF with transparency (checkerboard pattern).
 fn create_transparent_gif(width: u16, height: u16, frame_count: usize) -> Vec<u8> {
     let palette = benchmark_palette();
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
-    let limits = Limits::none();
-    let mut encoder = EncodeRequest::new(&config, width, height)
-        .limits(&limits)
-        .stop(&Unstoppable)
-        .build()
-        .unwrap();
+    let config = EncoderConfig::new()
+        .with_repeat(Repeat::Infinite)
+        .with_limits(Limits::none());
+    let mut encoder = Encoder::new(width, height, config).unwrap();
 
     for frame_idx in 0..frame_count {
         let pixels: Vec<Rgba> = (0..width as usize * height as usize)
@@ -72,10 +66,12 @@ fn create_transparent_gif(width: u16, height: u16, frame_count: usize) -> Vec<u8
                 }
             })
             .collect();
-        let frame = FrameInput::with_palette(width, height, 10, pixels, palette.clone());
-        encoder.add_frame(frame).unwrap();
+        let frame = FrameInput::from_rgba(width, height, 10, &pixels)
+            .unwrap()
+            .with_remap_palette(palette.as_ref());
+        encoder.add_frame(frame, None).unwrap();
     }
-    encoder.finish().unwrap()
+    encoder.finish(None).unwrap().into_vec()
 }
 
 fn decode_benchmark(c: &mut Criterion) {
@@ -94,8 +90,8 @@ fn decode_benchmark(c: &mut Criterion) {
             |b, data| {
                 b.iter(|| {
                     let cursor = std::io::Cursor::new(data);
-                    let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).unwrap();
-                    while let Some(frame) = decoder.next_frame().unwrap() {
+                    let mut decoder = Decoder::new(cursor, Limits::none(), None).unwrap();
+                    while let Some(frame) = decoder.next_frame(None).unwrap() {
                         black_box(frame);
                     }
                 });
@@ -113,8 +109,8 @@ fn decode_benchmark(c: &mut Criterion) {
         |b, data| {
             b.iter(|| {
                 let cursor = std::io::Cursor::new(data);
-                let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).unwrap();
-                while let Some(frame) = decoder.next_frame().unwrap() {
+                let mut decoder = Decoder::new(cursor, Limits::none(), None).unwrap();
+                while let Some(frame) = decoder.next_frame(None).unwrap() {
                     black_box(frame);
                 }
             });
@@ -131,7 +127,7 @@ fn encode_benchmark(c: &mut Criterion) {
     for (width, height) in [(256, 256), (512, 512)] {
         let frame_count = 10;
         let palette = benchmark_palette();
-        let frames: Vec<FrameInput> = (0..frame_count)
+        let frames: Vec<Vec<Rgba>> = (0..frame_count)
             .map(|i| {
                 let colors = [
                     Rgba::rgb(255, 0, 0),
@@ -139,10 +135,9 @@ fn encode_benchmark(c: &mut Criterion) {
                     Rgba::rgb(0, 0, 255),
                 ];
                 let color = colors[i % colors.len()];
-                let pixels: Vec<Rgba> = (0..width as usize * height as usize)
+                (0..width as usize * height as usize)
                     .map(|_| color)
-                    .collect();
-                FrameInput::with_palette(width, height, 10, pixels, palette.clone())
+                    .collect()
             })
             .collect();
 
@@ -153,17 +148,17 @@ fn encode_benchmark(c: &mut Criterion) {
             &frames,
             |b, frames| {
                 b.iter(|| {
-                    let config = EncoderConfig::new().repeat(Repeat::Infinite);
-                    let limits = Limits::none();
-                    let mut encoder = EncodeRequest::new(&config, width, height)
-                        .limits(&limits)
-                        .stop(&Unstoppable)
-                        .build()
-                        .unwrap();
-                    for frame in frames {
-                        encoder.add_frame(frame.clone()).unwrap();
+                    let config = EncoderConfig::new()
+                        .with_repeat(Repeat::Infinite)
+                        .with_limits(Limits::none());
+                    let mut encoder = Encoder::new(width, height, config).unwrap();
+                    for pixels in frames {
+                        let frame = FrameInput::from_rgba(width, height, 10, pixels)
+                            .unwrap()
+                            .with_remap_palette(palette.as_ref());
+                        encoder.add_frame(frame, None).unwrap();
                     }
-                    black_box(encoder.finish().unwrap())
+                    black_box(encoder.finish(None).unwrap())
                 });
             },
         );
@@ -190,36 +185,37 @@ fn create_noisy_animation(
         hasher.finish()
     }
 
-    let palette = Palette::from_rgba(
+    let palette = Palette::new(
         (0..256)
             .map(|i| {
                 let r = pseudo_random(i as u64) as u8;
                 let g = pseudo_random(i as u64 + 1000) as u8;
                 let b = pseudo_random(i as u64 + 2000) as u8;
-                Rgba::rgb(r, g, b)
+                [r, g, b]
             })
             .collect(),
-    );
+    )
+    .unwrap();
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
-    let limits = Limits::none();
-    let mut encoder = EncodeRequest::new(&config, width, height)
-        .limits(&limits)
-        .stop(&Unstoppable)
-        .build()
-        .unwrap();
+    let config = EncoderConfig::new()
+        .with_repeat(Repeat::Infinite)
+        .with_limits(Limits::none());
+    let mut encoder = Encoder::new(width, height, config).unwrap();
 
     // Create base frame with noise
     let mut base_pixels: Vec<Rgba> = (0..width as usize * height as usize)
         .map(|i| {
             let idx = pseudo_random(i as u64) as usize % 256;
-            palette.colors()[idx]
+            let [r, g, b] = palette.entries()[idx];
+            Rgba::rgb(r, g, b)
         })
         .collect();
 
     // First frame is the full base
-    let frame = FrameInput::with_palette(width, height, 10, base_pixels.clone(), palette.clone());
-    encoder.add_frame(frame).unwrap();
+    let frame = FrameInput::from_rgba(width, height, 10, &base_pixels)
+        .unwrap()
+        .with_remap_palette(palette.as_ref());
+    encoder.add_frame(frame, None).unwrap();
 
     // Subsequent frames modify a random region
     for frame_idx in 1..frame_count {
@@ -234,15 +230,17 @@ fn create_noisy_animation(
                 let y = region_y as usize + dy;
                 let pixel_idx = y * width as usize + x;
                 let color_idx = pseudo_random((frame_idx * 1000 + pixel_idx) as u64) as usize % 256;
-                base_pixels[pixel_idx] = palette.colors()[color_idx];
+                let [r, g, b] = palette.entries()[color_idx];
+                base_pixels[pixel_idx] = Rgba::rgb(r, g, b);
             }
         }
 
-        let frame =
-            FrameInput::with_palette(width, height, 10, base_pixels.clone(), palette.clone());
-        encoder.add_frame(frame).unwrap();
+        let frame = FrameInput::from_rgba(width, height, 10, &base_pixels)
+            .unwrap()
+            .with_remap_palette(palette.as_ref());
+        encoder.add_frame(frame, None).unwrap();
     }
-    encoder.finish().unwrap()
+    encoder.finish(None).unwrap().into_vec()
 }
 
 /// Benchmark for animation with many frames and frame differencing.
@@ -270,33 +268,29 @@ fn animation_stress_benchmark(c: &mut Criterion) {
                 hasher.finish()
             }
 
-            let palette = Palette::from_rgba(
+            let palette = Palette::new(
                 (0..256)
                     .map(|i| {
                         let r = pseudo_random(i as u64) as u8;
                         let g = pseudo_random(i as u64 + 1000) as u8;
                         let b = pseudo_random(i as u64 + 2000) as u8;
-                        Rgba::rgb(r, g, b)
+                        [r, g, b]
                     })
                     .collect(),
-            );
+            )
+            .unwrap();
 
             // Pre-create all frames
             let mut base_pixels: Vec<Rgba> = (0..width as usize * height as usize)
                 .map(|i| {
                     let idx = pseudo_random(i as u64) as usize % 256;
-                    palette.colors()[idx]
+                    let [r, g, b] = palette.entries()[idx];
+                    Rgba::rgb(r, g, b)
                 })
                 .collect();
 
             let mut frames = Vec::with_capacity(frame_count);
-            frames.push(FrameInput::with_palette(
-                width,
-                height,
-                10,
-                base_pixels.clone(),
-                palette.clone(),
-            ));
+            frames.push(base_pixels.clone());
 
             for frame_idx in 1..frame_count {
                 let seed = frame_idx as u64 * 12345;
@@ -310,33 +304,28 @@ fn animation_stress_benchmark(c: &mut Criterion) {
                         let pixel_idx = y * width as usize + x;
                         let color_idx =
                             pseudo_random((frame_idx * 1000 + pixel_idx) as u64) as usize % 256;
-                        base_pixels[pixel_idx] = palette.colors()[color_idx];
+                        let [r, g, b] = palette.entries()[color_idx];
+                        base_pixels[pixel_idx] = Rgba::rgb(r, g, b);
                     }
                 }
 
-                frames.push(FrameInput::with_palette(
-                    width,
-                    height,
-                    10,
-                    base_pixels.clone(),
-                    palette.clone(),
-                ));
+                frames.push(base_pixels.clone());
             }
 
             group.throughput(Throughput::Bytes(bytes_per_frame * frame_count as u64));
             group.bench_with_input(BenchmarkId::new("encode", &label), &frames, |b, frames| {
                 b.iter(|| {
-                    let config = EncoderConfig::new().repeat(Repeat::Infinite);
-                    let limits = Limits::none();
-                    let mut encoder = EncodeRequest::new(&config, width, height)
-                        .limits(&limits)
-                        .stop(&Unstoppable)
-                        .build()
-                        .unwrap();
-                    for frame in frames {
-                        encoder.add_frame(frame.clone()).unwrap();
+                    let config = EncoderConfig::new()
+                        .with_repeat(Repeat::Infinite)
+                        .with_limits(Limits::none());
+                    let mut encoder = Encoder::new(width, height, config).unwrap();
+                    for pixels in frames {
+                        let frame = FrameInput::from_rgba(width, height, 10, pixels)
+                            .unwrap()
+                            .with_remap_palette(palette.as_ref());
+                        encoder.add_frame(frame, None).unwrap();
                     }
-                    black_box(encoder.finish().unwrap())
+                    black_box(encoder.finish(None).unwrap())
                 });
             });
         }
@@ -348,8 +337,8 @@ fn animation_stress_benchmark(c: &mut Criterion) {
             group.bench_with_input(BenchmarkId::new("decode", &label), &gif_data, |b, data| {
                 b.iter(|| {
                     let cursor = std::io::Cursor::new(data);
-                    let mut decoder = Decoder::new(cursor, Limits::none(), &Unstoppable).unwrap();
-                    while let Some(frame) = decoder.next_frame().unwrap() {
+                    let mut decoder = Decoder::new(cursor, Limits::none(), None).unwrap();
+                    while let Some(frame) = decoder.next_frame(None).unwrap() {
                         black_box(frame);
                     }
                 });
@@ -370,7 +359,7 @@ fn memory_allocation_benchmark(c: &mut Criterion) {
     let palette = benchmark_palette();
 
     // Pre-create frames
-    let frames: Vec<FrameInput> = (0..frame_count)
+    let frames: Vec<Vec<Rgba>> = (0..frame_count)
         .map(|i| {
             let colors = [
                 Rgba::rgb(255, 0, 0),
@@ -378,10 +367,9 @@ fn memory_allocation_benchmark(c: &mut Criterion) {
                 Rgba::rgb(0, 0, 255),
             ];
             let color = colors[i % colors.len()];
-            let pixels: Vec<Rgba> = (0..width as usize * height as usize)
+            (0..width as usize * height as usize)
                 .map(|_| color)
-                .collect();
-            FrameInput::with_palette(width, height, 10, pixels, palette.clone())
+                .collect()
         })
         .collect();
 
@@ -394,17 +382,17 @@ fn memory_allocation_benchmark(c: &mut Criterion) {
         &frames,
         |b, frames| {
             b.iter(|| {
-                let config = EncoderConfig::new().repeat(Repeat::Infinite);
-                let limits = Limits::none();
-                let mut encoder = EncodeRequest::new(&config, width, height)
-                    .limits(&limits)
-                    .stop(&Unstoppable)
-                    .build()
-                    .unwrap();
-                for frame in frames {
-                    encoder.add_frame(frame.clone()).unwrap();
+                let config = EncoderConfig::new()
+                    .with_repeat(Repeat::Infinite)
+                    .with_limits(Limits::none());
+                let mut encoder = Encoder::new(width, height, config).unwrap();
+                for pixels in frames {
+                    let frame = FrameInput::from_rgba(width, height, 10, pixels)
+                        .unwrap()
+                        .with_remap_palette(palette.as_ref());
+                    encoder.add_frame(frame, None).unwrap();
                 }
-                black_box(encoder.finish().unwrap())
+                black_box(encoder.finish(None).unwrap())
             });
         },
     );

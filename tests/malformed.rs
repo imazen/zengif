@@ -1,7 +1,6 @@
 #![cfg(feature = "std")]
 //! Tests for handling malformed GIF inputs.
 
-use enough::Unstoppable;
 use zengif::{Decoder, GifError, Limits};
 
 #[test]
@@ -9,7 +8,7 @@ fn empty_input() {
     let limits = Limits::default();
 
     let cursor = std::io::Cursor::new(Vec::<u8>::new());
-    let result = Decoder::new(cursor, limits, &Unstoppable);
+    let result = Decoder::new(cursor, limits, None);
 
     assert!(result.is_err());
 }
@@ -21,7 +20,7 @@ fn truncated_header() {
     // Only "GIF" - truncated header
     let data = b"GIF";
     let cursor = std::io::Cursor::new(data.as_slice());
-    let result = Decoder::new(cursor, limits, &Unstoppable);
+    let result = Decoder::new(cursor, limits, None);
 
     assert!(result.is_err());
 }
@@ -33,7 +32,7 @@ fn invalid_magic() {
     // Not a GIF
     let data = b"PNG\x89\x50\x4E\x47";
     let cursor = std::io::Cursor::new(data.as_slice());
-    let result = Decoder::new(cursor, limits, &Unstoppable);
+    let result = Decoder::new(cursor, limits, None);
 
     assert!(result.is_err());
 }
@@ -55,7 +54,7 @@ fn header_only_no_frames() {
     ];
 
     let cursor = std::io::Cursor::new(data);
-    let result = Decoder::new(cursor, limits, &Unstoppable);
+    let result = Decoder::new(cursor, limits, None);
 
     // A GIF with no image data is malformed - failing is correct
     assert!(result.is_err());
@@ -63,7 +62,7 @@ fn header_only_no_frames() {
 
 #[test]
 fn dimensions_exceed_limits() {
-    let limits = Limits::default().max_dimensions(100, 100);
+    let limits = Limits::default().with_max_dimensions(100, 100);
 
     // 200x200 image (exceeds 100x100 limit)
     let data = vec![
@@ -76,7 +75,7 @@ fn dimensions_exceed_limits() {
     ];
 
     let cursor = std::io::Cursor::new(data);
-    let result = Decoder::new(cursor, limits, &Unstoppable);
+    let result = Decoder::new(cursor, limits, None);
 
     match result {
         Ok(_) => panic!("Expected DimensionsTooLarge error"),
@@ -88,8 +87,8 @@ fn dimensions_exceed_limits() {
 fn total_pixels_exceed_limits() {
     // Allow up to 100 pixels total
     let limits = Limits::default()
-        .max_dimensions(u16::MAX, u16::MAX)
-        .max_total_pixels(100);
+        .with_max_dimensions(u16::MAX, u16::MAX)
+        .with_max_total_pixels(100);
 
     // 20x20 = 400 pixels (exceeds 100)
     let data = vec![
@@ -102,7 +101,7 @@ fn total_pixels_exceed_limits() {
     ];
 
     let cursor = std::io::Cursor::new(data);
-    let result = Decoder::new(cursor, limits, &Unstoppable);
+    let result = Decoder::new(cursor, limits, None);
 
     match result {
         Ok(_) => panic!("Expected TotalPixelsTooLarge error"),
@@ -126,13 +125,13 @@ fn zero_dimensions() {
 
     let cursor = std::io::Cursor::new(data);
     // This should either succeed with an empty canvas or fail gracefully
-    let result = Decoder::new(cursor, limits, &Unstoppable);
+    let result = Decoder::new(cursor, limits, None);
 
     // We don't care if it succeeds or fails, just that it doesn't panic
     match result {
         Ok(mut decoder) => {
             // If it succeeds, reading frames shouldn't panic
-            let _ = decoder.next_frame();
+            let _ = decoder.next_frame(None);
         }
         Err(_) => {
             // Failing is also acceptable for 0x0
@@ -162,13 +161,13 @@ fn truncated_lzw_data() {
     ];
 
     let cursor = std::io::Cursor::new(data);
-    let result = Decoder::new(cursor, limits, &Unstoppable);
+    let result = Decoder::new(cursor, limits, None);
 
     // Should fail during decoding
     match result {
         Ok(mut decoder) => {
             // If decoder creation succeeds, reading should fail
-            let frame_result = decoder.next_frame();
+            let frame_result = decoder.next_frame(None);
             assert!(frame_result.is_err());
         }
         Err(_) => {
@@ -185,7 +184,7 @@ fn random_garbage() {
     let data: Vec<u8> = (0..100).map(|i| (i * 17) as u8).collect();
 
     let cursor = std::io::Cursor::new(data);
-    let result = Decoder::new(cursor, limits, &Unstoppable);
+    let result = Decoder::new(cursor, limits, None);
 
     // Should fail, not panic
     assert!(result.is_err());
@@ -205,7 +204,7 @@ fn very_large_declared_dimensions() {
 
     let cursor = std::io::Cursor::new(data);
     // This should fail with default limits (16384x16384)
-    let result = Decoder::new(cursor, Limits::default(), &Unstoppable);
+    let result = Decoder::new(cursor, Limits::default(), None);
 
     // With default limits (16384x16384), this should fail
     assert!(result.is_err());
@@ -237,19 +236,22 @@ fn missing_trailer_single_frame() {
 
     let limits = Limits::default();
     let cursor = std::io::Cursor::new(data);
-    let mut decoder = Decoder::new(cursor, limits, &Unstoppable).unwrap();
+    let mut decoder = Decoder::new(cursor, limits, None).unwrap();
 
     // First frame should decode successfully
-    let frame = decoder.next_frame().unwrap().expect("should get one frame");
-    assert_eq!(frame.width, 1);
-    assert_eq!(frame.height, 1);
+    let frame = decoder
+        .next_frame(None)
+        .unwrap()
+        .expect("should get one frame");
+    assert_eq!(frame.width(), 1);
+    assert_eq!(frame.height(), 1);
     // Red pixel
-    assert_eq!(frame.pixels[0].r, 255);
-    assert_eq!(frame.pixels[0].g, 0);
-    assert_eq!(frame.pixels[0].b, 0);
+    assert_eq!(frame.as_rgba()[0].r, 255);
+    assert_eq!(frame.as_rgba()[0].g, 0);
+    assert_eq!(frame.as_rgba()[0].b, 0);
 
     // Should signal end-of-stream, not error
-    assert!(decoder.next_frame().unwrap().is_none());
+    assert!(decoder.next_frame(None).unwrap().is_none());
     assert!(decoder.is_finished());
 }
 
@@ -287,17 +289,23 @@ fn missing_trailer_multi_frame() {
 
     let limits = Limits::default();
     let cursor = std::io::Cursor::new(data);
-    let mut decoder = Decoder::new(cursor, limits, &Unstoppable).unwrap();
+    let mut decoder = Decoder::new(cursor, limits, None).unwrap();
 
     // Both frames should decode
-    let frame1 = decoder.next_frame().unwrap().expect("should get frame 1");
-    assert_eq!(frame1.pixels[0].r, 255);
+    let frame1 = decoder
+        .next_frame(None)
+        .unwrap()
+        .expect("should get frame 1");
+    assert_eq!(frame1.as_rgba()[0].r, 255);
 
-    let frame2 = decoder.next_frame().unwrap().expect("should get frame 2");
-    assert_eq!(frame2.pixels[0].g, 255);
+    let frame2 = decoder
+        .next_frame(None)
+        .unwrap()
+        .expect("should get frame 2");
+    assert_eq!(frame2.as_rgba()[0].g, 255);
 
     // Should signal end-of-stream, not error
-    assert!(decoder.next_frame().unwrap().is_none());
+    assert!(decoder.next_frame(None).unwrap().is_none());
 }
 
 #[test]
@@ -320,9 +328,9 @@ fn missing_trailer_zero_frames_still_errors() {
     let limits = Limits::default();
     let cursor = std::io::Cursor::new(data);
     // This can fail at Decoder::new or at next_frame — either is fine
-    match Decoder::new(cursor, limits, &Unstoppable) {
+    match Decoder::new(cursor, limits, None) {
         Ok(mut decoder) => {
-            let result = decoder.next_frame();
+            let result = decoder.next_frame(None);
             assert!(
                 result.is_err(),
                 "should error with zero frames and no trailer"
@@ -353,11 +361,11 @@ fn decode_crash_repro(filename: &str) {
 
     let limits = Limits::default();
     let cursor = std::io::Cursor::new(data);
-    match Decoder::new(cursor, limits, &Unstoppable) {
+    match Decoder::new(cursor, limits, None) {
         Ok(mut decoder) => {
             // Drain all frames — errors are fine, panics are not
             loop {
-                match decoder.next_frame() {
+                match decoder.next_frame(None) {
                     Ok(Some(_)) => continue,
                     Ok(None) => break,
                     Err(_) => break,

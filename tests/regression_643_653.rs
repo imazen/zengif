@@ -11,25 +11,48 @@
     feature = "quantizr",
     feature = "color_quant",
     feature = "zenquant",
-    feature = "quantette"
+    feature = "__quantette"
 ))]
 
-use enough::Unstoppable;
 #[cfg(feature = "std")]
 use zengif::Decoder;
-use zengif::{EncoderConfig, FrameInput, Limits, Repeat, Rgba, decode_gif, encode_gif};
+use zengif::{
+    DecodeRequest, EncodeRequest, EncoderConfig, FrameInput, GifDecoderConfig, Limits, Repeat, Rgba,
+};
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
+struct OwnedFrame {
+    width: u16,
+    height: u16,
+    delay: u16,
+    data: Vec<Rgba>,
+}
+
+impl OwnedFrame {
+    fn new(width: u16, height: u16, delay: u16, data: Vec<Rgba>) -> Self {
+        Self {
+            width,
+            height,
+            delay,
+            data,
+        }
+    }
+
+    fn as_input(&self) -> FrameInput<'_> {
+        FrameInput::from_rgba(self.width, self.height, self.delay, &self.data).unwrap()
+    }
+}
+
 /// Create a solid-color frame.
-fn solid_frame(w: u16, h: u16, color: Rgba, delay: u16) -> FrameInput {
-    FrameInput::new(w, h, delay, vec![color; w as usize * h as usize])
+fn solid_frame(w: u16, h: u16, color: Rgba, delay: u16) -> OwnedFrame {
+    OwnedFrame::new(w, h, delay, vec![color; w as usize * h as usize])
 }
 
 /// Create a frame where only a centered region is opaque and the rest is transparent.
-fn transparent_border_frame(w: u16, h: u16, inner: Rgba, delay: u16) -> FrameInput {
+fn transparent_border_frame(w: u16, h: u16, inner: Rgba, delay: u16) -> OwnedFrame {
     let mut pixels = vec![Rgba::TRANSPARENT; w as usize * h as usize];
     // Fill a centered 50% region with the inner color
     let x0 = w as usize / 4;
@@ -41,20 +64,36 @@ fn transparent_border_frame(w: u16, h: u16, inner: Rgba, delay: u16) -> FrameInp
             pixels[y * w as usize + x] = inner;
         }
     }
-    FrameInput::new(w, h, delay, pixels)
+    OwnedFrame::new(w, h, delay, pixels)
 }
 
 /// Encode a set of frames into GIF bytes using the given config.
-fn encode_frames(frames: Vec<FrameInput>, w: u16, h: u16, config: EncoderConfig) -> Vec<u8> {
-    encode_gif(frames, w, h, config, Limits::default(), &Unstoppable)
+fn encode_frames(frames: Vec<OwnedFrame>, _w: u16, _h: u16, config: EncoderConfig) -> Vec<u8> {
+    let inputs: Vec<FrameInput<'_>> = frames.iter().map(OwnedFrame::as_input).collect();
+    let limits = Limits::default();
+    EncodeRequest::new(&config)
+        .with_limits(&limits)
+        .encode_frames(&inputs)
         .expect("encode should succeed")
+        .into_vec()
 }
 
 /// Decode GIF bytes into metadata + frames.
 fn decode_bytes(data: &[u8]) -> (zengif::Metadata, Vec<zengif::ComposedFrame>) {
-    let (meta, frames, _stats) =
-        decode_gif(data, Limits::default(), &Unstoppable).expect("decode should succeed");
-    (meta, frames)
+    let cfg = GifDecoderConfig::new();
+    let limits = Limits::default();
+    let out = DecodeRequest::new(&cfg)
+        .with_limits(&limits)
+        .decode(data)
+        .expect("decode should succeed");
+    (out.metadata().clone(), out.into_frames())
+}
+
+fn re_encode_inputs(frames: &[zengif::ComposedFrame]) -> Vec<OwnedFrame> {
+    frames
+        .iter()
+        .map(|f| OwnedFrame::new(f.width(), f.height(), f.delay(), f.as_rgba().to_vec()))
+        .collect()
 }
 
 // ===========================================================================
@@ -71,14 +110,14 @@ fn issue_643_encode_animated_then_decode() {
         solid_frame(w, h, Rgba::rgb(0, 0, 255), 10),
     ];
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
     let encoded = encode_frames(frames, w, h, config);
 
     // Decoding the output must not fail
     let (_meta, decoded_frames) = decode_bytes(&encoded);
     assert_eq!(decoded_frames.len(), 2, "should decode 2 frames");
-    assert_eq!(decoded_frames[0].width, w);
-    assert_eq!(decoded_frames[0].height, h);
+    assert_eq!(decoded_frames[0].width(), w);
+    assert_eq!(decoded_frames[0].height(), h);
 }
 
 /// Full double round-trip: encode -> decode -> re-encode -> decode.
@@ -88,7 +127,7 @@ fn issue_643_double_round_trip_single_frame() {
     let w = 8;
     let h = 8;
     let frame = solid_frame(w, h, Rgba::rgb(0, 200, 100), 10);
-    let config = EncoderConfig::new().repeat(Repeat::Once);
+    let config = EncoderConfig::new().with_repeat(Repeat::Once);
 
     // First encode
     let encoded1 = encode_frames(vec![frame], w, h, config.clone());
@@ -98,10 +137,7 @@ fn issue_643_double_round_trip_single_frame() {
     assert_eq!(frames1.len(), 1);
 
     // Re-encode from decoded output
-    let re_input: Vec<FrameInput> = frames1
-        .iter()
-        .map(|f| FrameInput::new(f.width, f.height, f.delay, f.pixels.clone()))
-        .collect();
+    let re_input = re_encode_inputs(&frames1);
     let encoded2 = encode_frames(re_input, w, h, config);
 
     // Second decode — this is what failed in #643
@@ -111,8 +147,8 @@ fn issue_643_double_round_trip_single_frame() {
         1,
         "double round-trip decode must produce 1 frame"
     );
-    assert_eq!(frames2[0].width, w);
-    assert_eq!(frames2[0].height, h);
+    assert_eq!(frames2[0].width(), w);
+    assert_eq!(frames2[0].height(), h);
 }
 
 /// Double round-trip with a multi-frame animated GIF.
@@ -125,7 +161,7 @@ fn issue_643_double_round_trip_animated() {
         solid_frame(w, h, Rgba::rgb(0, 255, 0), 20),
         solid_frame(w, h, Rgba::rgb(0, 0, 255), 30),
     ];
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
 
     // First pass
     let encoded1 = encode_frames(frames, w, h, config.clone());
@@ -133,10 +169,7 @@ fn issue_643_double_round_trip_animated() {
     assert_eq!(frames1.len(), 3);
 
     // Second pass (re-encode decoded output)
-    let re_input: Vec<FrameInput> = frames1
-        .iter()
-        .map(|f| FrameInput::new(f.width, f.height, f.delay, f.pixels.clone()))
-        .collect();
+    let re_input = re_encode_inputs(&frames1);
     let encoded2 = encode_frames(re_input, w, h, config);
     let (_meta2, frames2) = decode_bytes(&encoded2);
 
@@ -147,14 +180,15 @@ fn issue_643_double_round_trip_animated() {
     );
     for (i, (a, b)) in frames1.iter().zip(frames2.iter()).enumerate() {
         assert_eq!(
-            a.delay, b.delay,
+            a.delay(),
+            b.delay(),
             "frame {i} delay mismatch in double round-trip"
         );
-        assert_eq!(a.width, b.width, "frame {i} width mismatch");
-        assert_eq!(a.height, b.height, "frame {i} height mismatch");
+        assert_eq!(a.width(), b.width(), "frame {i} width mismatch");
+        assert_eq!(a.height(), b.height(), "frame {i} height mismatch");
         assert_eq!(
-            a.pixels.len(),
-            b.pixels.len(),
+            a.as_rgba().len(),
+            b.as_rgba().len(),
             "frame {i} pixel count mismatch"
         );
     }
@@ -202,7 +236,7 @@ fn issue_643_triple_round_trip() {
         solid_frame(w, h, Rgba::rgb(200, 50, 50), 10),
         solid_frame(w, h, Rgba::rgb(50, 200, 50), 10),
     ];
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
 
     let mut current_bytes = encode_frames(frames, w, h, config.clone());
 
@@ -210,10 +244,7 @@ fn issue_643_triple_round_trip() {
         let (_meta, decoded) = decode_bytes(&current_bytes);
         assert!(!decoded.is_empty(), "pass {pass}: decoded zero frames");
 
-        let re_input: Vec<FrameInput> = decoded
-            .iter()
-            .map(|f| FrameInput::new(f.width, f.height, f.delay, f.pixels.clone()))
-            .collect();
+        let re_input = re_encode_inputs(&decoded);
         current_bytes = encode_frames(re_input, w, h, config.clone());
 
         // Every intermediate output must have valid header and trailer
@@ -240,26 +271,26 @@ fn issue_643_streaming_decode_of_reencoded() {
         solid_frame(w, h, Rgba::rgb(255, 128, 0), 10),
         solid_frame(w, h, Rgba::rgb(0, 128, 255), 20),
     ];
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
 
     let encoded1 = encode_frames(frames, w, h, config.clone());
     let (_meta, frames1) = decode_bytes(&encoded1);
 
-    let re_input: Vec<FrameInput> = frames1
-        .iter()
-        .map(|f| FrameInput::new(f.width, f.height, f.delay, f.pixels.clone()))
-        .collect();
+    let re_input = re_encode_inputs(&frames1);
     let encoded2 = encode_frames(re_input, w, h, config);
 
     // Streaming decode of the re-encoded bytes
     let cursor = std::io::Cursor::new(&encoded2);
-    let mut decoder = Decoder::new(cursor, Limits::default(), &Unstoppable)
+    let mut decoder = Decoder::new(cursor, Limits::default(), None)
         .expect("streaming decoder should accept re-encoded GIF");
 
     let mut count = 0;
-    while let Some(frame) = decoder.next_frame().expect("streaming frame decode failed") {
-        assert_eq!(frame.width, w);
-        assert_eq!(frame.height, h);
+    while let Some(frame) = decoder
+        .next_frame(None)
+        .expect("streaming frame decode failed")
+    {
+        assert_eq!(frame.width(), w);
+        assert_eq!(frame.height(), h);
         count += 1;
     }
     assert_eq!(
@@ -284,7 +315,7 @@ fn issue_653_transparent_pixels_preserved_in_animation() {
     // Frame 2: transparent border, blue center
     let frame2 = transparent_border_frame(w, h, Rgba::rgb(0, 0, 255), 10);
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
     let encoded = encode_frames(vec![frame1, frame2], w, h, config);
     let (_meta, frames) = decode_bytes(&encoded);
 
@@ -293,7 +324,7 @@ fn issue_653_transparent_pixels_preserved_in_animation() {
     // Check that corners (which were transparent in the input) are transparent
     // in the decoded output. Corner pixel (0,0) should have alpha == 0.
     for (i, frame) in frames.iter().enumerate() {
-        let corner = frame.pixels[0]; // top-left corner
+        let corner = frame.as_rgba()[0]; // top-left corner
         assert_eq!(
             corner.a, 0,
             "frame {i}: top-left corner should be transparent (alpha=0), got alpha={}",
@@ -302,7 +333,7 @@ fn issue_653_transparent_pixels_preserved_in_animation() {
 
         // Check center pixel is opaque
         let center_idx = (h as usize / 2) * w as usize + (w as usize / 2);
-        let center = frame.pixels[center_idx];
+        let center = frame.as_rgba()[center_idx];
         assert_eq!(
             center.a, 255,
             "frame {i}: center pixel should be opaque, got alpha={}",
@@ -328,7 +359,7 @@ fn issue_653_transparency_survives_round_trip() {
             }
         }
     }
-    let frame = FrameInput::new(w, h, 10, pixels.clone());
+    let frame = OwnedFrame::new(w, h, 10, pixels.clone());
 
     let config = EncoderConfig::new();
     let encoded = encode_frames(vec![frame], w, h, config);
@@ -337,9 +368,9 @@ fn issue_653_transparency_survives_round_trip() {
     assert_eq!(frames.len(), 1);
 
     // Count transparent and opaque pixels
-    let transparent_count = frames[0].pixels.iter().filter(|p| p.a == 0).count();
-    let opaque_count = frames[0].pixels.iter().filter(|p| p.a == 255).count();
-    let total = frames[0].pixels.len();
+    let transparent_count = frames[0].as_rgba().iter().filter(|p| p.a == 0).count();
+    let opaque_count = frames[0].as_rgba().iter().filter(|p| p.a == 255).count();
+    let total = frames[0].as_rgba().len();
 
     // We started with exactly 50% transparent. After quantization there may be
     // minor changes at edges, but losing half the transparent pixels (25%)
@@ -376,22 +407,26 @@ fn issue_653_opaque_then_transparent_frames() {
             }
         }
     }
-    let frame2 = FrameInput::new(w, h, 10, pixels2);
+    let frame2 = OwnedFrame::new(w, h, 10, pixels2);
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
     let encoded = encode_frames(vec![frame1, frame2], w, h, config);
     let (_meta, frames) = decode_bytes(&encoded);
 
     assert_eq!(frames.len(), 2);
 
     // Frame 1: all pixels should be opaque
-    let f1_all_opaque = frames[0].pixels.iter().all(|p| p.a == 255);
+    let f1_all_opaque = frames[0].as_rgba().iter().all(|p| p.a == 255);
     assert!(f1_all_opaque, "frame 0 should be fully opaque");
 
     // The second full display has an opaque lower half and a clear upper half.
     let bottom_start = (h as usize / 2) * w as usize;
-    assert!(frames[1].pixels[bottom_start..].iter().all(|p| p.a == 255));
-    assert!(frames[1].pixels[..bottom_start].iter().all(|p| p.a == 0));
+    assert!(
+        frames[1].as_rgba()[bottom_start..]
+            .iter()
+            .all(|p| p.a == 255)
+    );
+    assert!(frames[1].as_rgba()[..bottom_start].iter().all(|p| p.a == 0));
 }
 
 /// Verify the encoder handles frames where ALL pixels are transparent.
@@ -403,7 +438,7 @@ fn issue_653_fully_transparent_frame() {
     let frame1 = solid_frame(w, h, Rgba::rgb(255, 0, 0), 10);
     let frame2 = solid_frame(w, h, Rgba::TRANSPARENT, 10);
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
     let encoded = encode_frames(vec![frame1, frame2], w, h, config);
 
     // Must not fail to decode
@@ -421,7 +456,7 @@ fn issue_643_653_transparency_double_round_trip() {
     let frame1 = transparent_border_frame(w, h, Rgba::rgb(255, 0, 0), 10);
     let frame2 = transparent_border_frame(w, h, Rgba::rgb(0, 0, 255), 10);
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
 
     // First encode + decode
     let encoded1 = encode_frames(vec![frame1, frame2], w, h, config.clone());
@@ -429,10 +464,7 @@ fn issue_643_653_transparency_double_round_trip() {
     assert_eq!(frames1.len(), 2);
 
     // Re-encode + decode (the #643 scenario, but with transparent data from #653)
-    let re_input: Vec<FrameInput> = frames1
-        .iter()
-        .map(|f| FrameInput::new(f.width, f.height, f.delay, f.pixels.clone()))
-        .collect();
+    let re_input = re_encode_inputs(&frames1);
     let encoded2 = encode_frames(re_input, w, h, config);
     let (_meta2, frames2) = decode_bytes(&encoded2);
 
@@ -440,7 +472,7 @@ fn issue_643_653_transparency_double_round_trip() {
 
     // Transparency in corners should still be present
     for (i, frame) in frames2.iter().enumerate() {
-        let corner = frame.pixels[0];
+        let corner = frame.as_rgba()[0];
         assert_eq!(
             corner.a, 0,
             "frame {i}: corner transparency lost after double round-trip, alpha={}",
@@ -462,7 +494,7 @@ fn issue_653_disposal_method_keep_default() {
         solid_frame(w, h, Rgba::rgb(255, 0, 0), 10),
         solid_frame(w, h, Rgba::rgb(0, 0, 255), 20),
     ];
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
     let encoded = encode_frames(frames, w, h, config);
 
     let (_, decoded) = decode_bytes(&encoded);
@@ -470,7 +502,7 @@ fn issue_653_disposal_method_keep_default() {
     let frame2 = &decoded[1];
 
     // Both inputs describe full displays, so frame 2 must be entirely blue.
-    let f2_center = frame2.pixels[(h as usize / 2) * w as usize + w as usize / 2];
+    let f2_center = frame2.as_rgba()[(h as usize / 2) * w as usize + w as usize / 2];
     // Due to quantization the exact blue value may vary, but blue channel
     // should dominate
     assert!(
@@ -496,7 +528,7 @@ fn issue_653_background_disposal_creates_transparency() {
     // should show transparent pixels wherever frame 2 is transparent.
     let frame2 = solid_frame(w, h, Rgba::TRANSPARENT, 20);
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
     let encoded = encode_frames(vec![frame1, frame2], w, h, config);
 
     // Decode and verify
@@ -504,17 +536,17 @@ fn issue_653_background_disposal_creates_transparency() {
     assert_eq!(frames.len(), 2, "should decode 2 frames");
 
     // Frame 1: all pixels should be opaque red
-    assert_eq!(frames[0].width, w);
-    assert_eq!(frames[0].height, h);
-    let f1_all_opaque = frames[0].pixels.iter().all(|p| p.a == 255);
+    assert_eq!(frames[0].width(), w);
+    assert_eq!(frames[0].height(), h);
+    let f1_all_opaque = frames[0].as_rgba().iter().all(|p| p.a == 255);
     assert!(f1_all_opaque, "frame 0 should be fully opaque");
 
     // The second full-canvas display clears all prior opaque content.
-    assert!(frames[1].pixels.iter().all(|p| p.a == 0));
-    assert_eq!(frames[1].width, w);
-    assert_eq!(frames[1].height, h);
+    assert!(frames[1].as_rgba().iter().all(|p| p.a == 0));
+    assert_eq!(frames[1].width(), w);
+    assert_eq!(frames[1].height(), h);
     assert_eq!(
-        frames[1].pixels.len(),
+        frames[1].as_rgba().len(),
         w as usize * h as usize,
         "frame 1 pixel count mismatch"
     );
@@ -543,12 +575,12 @@ fn issue_653_different_transparency_per_frame() {
             }
         }
     }
-    let frame2 = FrameInput::new(w, h, 10, pixels2);
+    let frame2 = OwnedFrame::new(w, h, 10, pixels2);
 
     // Frame 3: entirely transparent
     let frame3 = solid_frame(w, h, Rgba::TRANSPARENT, 10);
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
     let encoded = encode_frames(vec![frame1, frame2, frame3], w, h, config);
     let (_meta, frames) = decode_bytes(&encoded);
 
@@ -556,14 +588,14 @@ fn issue_653_different_transparency_per_frame() {
 
     // Frame 1: all opaque
     assert!(
-        frames[0].pixels.iter().all(|p| p.a == 255),
+        frames[0].as_rgba().iter().all(|p| p.a == 255),
         "frame 0 should be fully opaque"
     );
 
     // Full-canvas input must retain its authored alpha pattern.
     assert_eq!(frames[1].pixel_count(), total);
-    assert_eq!(frames[1].pixels.len(), total);
-    for (i, p) in frames[1].pixels.iter().enumerate() {
+    assert_eq!(frames[1].as_rgba().len(), total);
+    for (i, p) in frames[1].as_rgba().iter().enumerate() {
         let opaque = !(i % w as usize + i / w as usize).is_multiple_of(2);
         assert_eq!(p.a, if opaque { 255 } else { 0 }, "frame 1 pixel {i}");
     }
@@ -571,7 +603,7 @@ fn issue_653_different_transparency_per_frame() {
     // Frame 2 had green at odd (x+y) positions. After compositing they should remain
     // mostly green (quantization may shift the exact value slightly).
     let greenish_count = frames[1]
-        .pixels
+        .as_rgba()
         .iter()
         .enumerate()
         .filter(|(i, _)| {
@@ -591,8 +623,8 @@ fn issue_653_different_transparency_per_frame() {
 
     // The fully transparent display must erase all preceding content.
     assert_eq!(frames[2].pixel_count(), total);
-    assert_eq!(frames[2].pixels.len(), total);
-    assert!(frames[2].pixels.iter().all(|p| p.a == 0));
+    assert_eq!(frames[2].as_rgba().len(), total);
+    assert!(frames[2].as_rgba().iter().all(|p| p.a == 0));
 }
 
 /// Verify that encoding and decoding preserves the animation delay values
@@ -604,7 +636,7 @@ fn issue_643_delays_preserved_through_round_trips() {
     let h = 4;
     let delays = [5u16, 10, 50, 100, 2];
 
-    let frames: Vec<FrameInput> = delays
+    let frames: Vec<OwnedFrame> = delays
         .iter()
         .enumerate()
         .map(|(i, &d)| {
@@ -613,7 +645,7 @@ fn issue_643_delays_preserved_through_round_trips() {
         })
         .collect();
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
     let mut current = encode_frames(frames, w, h, config.clone());
 
     for pass in 0..3 {
@@ -625,16 +657,15 @@ fn issue_643_delays_preserved_through_round_trips() {
         );
         for (i, frame) in decoded.iter().enumerate() {
             assert_eq!(
-                frame.delay, delays[i],
+                frame.delay(),
+                delays[i],
                 "pass {pass}, frame {i}: delay mismatch (expected {}, got {})",
-                delays[i], frame.delay
+                delays[i],
+                frame.delay()
             );
         }
 
-        let re_input: Vec<FrameInput> = decoded
-            .iter()
-            .map(|f| FrameInput::new(f.width, f.height, f.delay, f.pixels.clone()))
-            .collect();
+        let re_input = re_encode_inputs(&decoded);
         current = encode_frames(re_input, w, h, config.clone());
     }
 }
@@ -666,7 +697,7 @@ fn transparency_with_multiple_colors() {
         }
     }
 
-    let frame = FrameInput::new(w, h, 10, pixels);
+    let frame = OwnedFrame::new(w, h, 10, pixels);
     let config = EncoderConfig::new();
     let encoded = encode_frames(vec![frame], w, h, config);
     let (_meta, frames) = decode_bytes(&encoded);
@@ -678,7 +709,7 @@ fn transparency_with_multiple_colors() {
     // (no prior frame) so with Keep disposal these pixels should decode as
     // transparent (alpha=0). No partial-alpha corruption is acceptable.
     let row3_start = 3 * w as usize;
-    for (i, p) in decoded.pixels[row3_start..row3_start + w as usize]
+    for (i, p) in decoded.as_rgba()[row3_start..row3_start + w as usize]
         .iter()
         .enumerate()
     {
@@ -686,7 +717,7 @@ fn transparency_with_multiple_colors() {
     }
 
     // Rows 0-2: all pixels must be opaque.
-    for (i, p) in decoded.pixels[..row3_start].iter().enumerate() {
+    for (i, p) in decoded.as_rgba()[..row3_start].iter().enumerate() {
         assert_eq!(
             p.a,
             255,
@@ -697,7 +728,7 @@ fn transparency_with_multiple_colors() {
     }
 
     // Row 0: red channel must dominate.
-    for p in &decoded.pixels[..w as usize] {
+    for p in &decoded.as_rgba()[..w as usize] {
         assert!(
             p.r > p.g && p.r > p.b,
             "row 0: expected red-dominant pixel, got {:?}",
@@ -706,7 +737,7 @@ fn transparency_with_multiple_colors() {
     }
 
     // Row 1: green channel must dominate.
-    for p in &decoded.pixels[w as usize..2 * w as usize] {
+    for p in &decoded.as_rgba()[w as usize..2 * w as usize] {
         assert!(
             p.g > p.r && p.g > p.b,
             "row 1: expected green-dominant pixel, got {:?}",
@@ -715,7 +746,7 @@ fn transparency_with_multiple_colors() {
     }
 
     // Row 2: blue channel must dominate.
-    for p in &decoded.pixels[2 * w as usize..3 * w as usize] {
+    for p in &decoded.as_rgba()[2 * w as usize..3 * w as usize] {
         assert!(
             p.b > p.r && p.b > p.g,
             "row 2: expected blue-dominant pixel, got {:?}",
@@ -748,14 +779,14 @@ fn transparency_survives_resize_equivalent() {
         }
     }
 
-    let frame = FrameInput::new(w, h, 10, pixels);
+    let frame = OwnedFrame::new(w, h, 10, pixels);
     let config = EncoderConfig::new();
     let encoded = encode_frames(vec![frame], w, h, config);
     let (_meta, frames) = decode_bytes(&encoded);
 
     assert_eq!(frames.len(), 1);
 
-    let transparent_count = frames[0].pixels.iter().filter(|p| p.a == 0).count();
+    let transparent_count = frames[0].as_rgba().iter().filter(|p| p.a == 0).count();
     assert!(
         transparent_count >= total * 35 / 100,
         "expected >= 35% transparent pixels after round-trip, got {transparent_count}/{total} \
@@ -784,19 +815,19 @@ fn first_frame_transparent_pixels() {
         }
     }
 
-    let frame = FrameInput::new(w, h, 10, pixels);
+    let frame = OwnedFrame::new(w, h, 10, pixels);
     let config = EncoderConfig::new();
     let encoded = encode_frames(vec![frame], w, h, config);
     let (_meta, frames) = decode_bytes(&encoded);
 
     assert_eq!(frames.len(), 1);
     let decoded = &frames[0];
-    assert_eq!(decoded.pixels.len(), total);
+    assert_eq!(decoded.as_rgba().len(), total);
 
     let half = (h as usize / 2) * w as usize;
 
     // Top half: must be transparent (canvas starts transparent; no prior frame).
-    for (i, p) in decoded.pixels[..half].iter().enumerate() {
+    for (i, p) in decoded.as_rgba()[..half].iter().enumerate() {
         assert_eq!(
             p.a, 0,
             "top-half pixel {i}: expected transparent, got {:?}",
@@ -805,7 +836,7 @@ fn first_frame_transparent_pixels() {
     }
 
     // Bottom half: must be opaque.
-    for (i, p) in decoded.pixels[half..].iter().enumerate() {
+    for (i, p) in decoded.as_rgba()[half..].iter().enumerate() {
         assert_eq!(
             p.a, 255,
             "bottom-half pixel {i}: expected opaque, got {:?}",
@@ -836,12 +867,12 @@ fn animation_transparent_surround_clears_prior_content() {
             pixels2[y * w as usize + x] = Rgba::rgb(200, 30, 30);
         }
     }
-    let frame2 = FrameInput::new(w, h, 10, pixels2);
+    let frame2 = OwnedFrame::new(w, h, 10, pixels2);
 
     // Frame 3: solid opaque green.
     let frame3 = solid_frame(w, h, Rgba::rgb(30, 200, 30), 10);
 
-    let config = EncoderConfig::new().repeat(Repeat::Infinite);
+    let config = EncoderConfig::new().with_repeat(Repeat::Infinite);
     let encoded = encode_frames(vec![frame1, frame2, frame3], w, h, config);
     let (_meta, frames) = decode_bytes(&encoded);
 
@@ -852,7 +883,7 @@ fn animation_transparent_surround_clears_prior_content() {
     // Center pixels (2..6 × 2..6): should be reddish (red input, fully opaque).
     for y in 2usize..6 {
         for x in 2usize..6 {
-            let p = frames[1].pixels[y * w as usize + x];
+            let p = frames[1].as_rgba()[y * w as usize + x];
             assert_eq!(
                 p.a, 255,
                 "frame 1 center ({x},{y}): expected opaque, got {:?}",
@@ -867,14 +898,14 @@ fn animation_transparent_surround_clears_prior_content() {
     }
 
     // Full-canvas source transparency clears the previous blue corner.
-    assert_eq!(frames[1].pixels[0].a, 0);
+    assert_eq!(frames[1].as_rgba()[0].a, 0);
 
     // --- Frame 3 assertions ---
 
     // Frame 3 is solid opaque green and covers the whole canvas.
     let total = w as usize * h as usize;
-    assert_eq!(frames[2].pixels.len(), total);
-    for (i, p) in frames[2].pixels.iter().enumerate() {
+    assert_eq!(frames[2].as_rgba().len(), total);
+    for (i, p) in frames[2].as_rgba().iter().enumerate() {
         assert_eq!(
             p.a, 255,
             "frame 2 pixel {i}: expected opaque green, got {:?}",

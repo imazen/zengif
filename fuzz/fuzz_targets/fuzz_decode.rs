@@ -1,6 +1,6 @@
 //! Fuzz target for full GIF decode path.
 //!
-//! Tests the `decode_gif` convenience function which decodes all frames at once.
+//! Tests full-frame decoding through `GifDecoderConfig::decode_request`.
 //! This exercises:
 //! - Header validation
 //! - LZW decompression
@@ -12,23 +12,20 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use zengif::{decode_gif, Limits, Unstoppable};
+use zengif::{GifDecoderConfig, Limits};
 
 fuzz_target!(|data: &[u8]| {
     // Use restrictive limits for fuzzing to catch issues quickly
     let limits = Limits::default()
-        .max_dimensions(1024, 1024) // Smaller for faster fuzzing
-        .max_total_pixels(1_000_000) // 1 megapixel max
-        .max_frame_count(100)
-        .max_file_size(1024 * 1024) // 1 MB
-        .max_memory(10 * 1024 * 1024) // 10 MB
-        .max_decompression_ratio(100.0); // Tighter ratio for fuzzing
+        .with_max_dimensions(1024, 1024) // Smaller for faster fuzzing
+        .with_max_total_pixels(1_000_000) // 1 megapixel max
+        .with_max_frame_count(100)
+        .with_max_file_size(1024 * 1024) // 1 MB
+        .with_max_memory(10 * 1024 * 1024) // 10 MB
+        .with_max_decompression_ratio(100.0); // Tighter ratio for fuzzing
+
+    let config = GifDecoderConfig::new().with_limits(limits);
 
     // Try to decode - we expect most inputs to fail gracefully
-    let _ = decode_gif(data, limits, &Unstoppable);
-
-    // Note: Memory leak detection is tricky because:
-    // - Stats tracks allocations but ComposedFrame doesn't dealloc via Stats
-    // - The gif crate may have internal caches
-    // For proper leak detection, run with --sanitizer address
+    let _ = config.decode_request().decode(data);
 });

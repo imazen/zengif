@@ -5,11 +5,10 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use enough::Unstoppable;
 use zencodec::ImageSequence;
 use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecoderConfig};
 use zencodec::inventory::{Disposition as D, Inventory, Part};
-use zengif::GifDecoderConfig;
+use zengif::{DecodeRequest, GifDecoderConfig, Limits};
 
 const LZW_1X1: &[u8] = &[0x02, 0x02, 0x44, 0x01, 0x00];
 
@@ -46,8 +45,12 @@ fn gce(delay: u8, transparent: bool) -> Vec<u8> {
 }
 
 fn native(g: &[u8]) -> Result<(zengif::Metadata, Vec<zengif::ComposedFrame>), String> {
-    zengif::decode_gif(g, zengif::Limits::none(), &Unstoppable)
-        .map(|(m, f, _)| (m, f))
+    let cfg = GifDecoderConfig::new();
+    let limits = Limits::none();
+    DecodeRequest::new(&cfg)
+        .with_limits(&limits)
+        .decode(g)
+        .map(|out| (out.metadata().clone(), out.into_frames()))
         .map_err(|e| e.to_string())
 }
 
@@ -260,8 +263,8 @@ fn q1_lzw_walk_matches_weezl_differentially() {
                 let (g, at, cut, data_end) = lzw_gif(min, w, h, &px, clear_every, junk);
                 let (_, frames) = native(&g)
                     .unwrap_or_else(|error| panic!("min {min} {w}x{h} mode {mode}: {error}"));
-                assert_eq!(frames[0].pixels.len(), px.len());
-                for (p, &v) in frames[0].pixels.iter().zip(&px) {
+                assert_eq!(frames[0].as_rgba().len(), px.len());
+                for (p, &v) in frames[0].as_rgba().iter().zip(&px) {
                     assert_eq!(
                         (p.r, p.g, p.b),
                         (v, 255 - v, v.wrapping_mul(7)),
@@ -414,7 +417,7 @@ fn q3_netscape_after_unknown_block_before_first_image() {
     g.push(0x3B);
     let (m, f) = native(&g).unwrap();
     assert_eq!(f.len(), 2);
-    println!("native repeat {:?}", m.repeat);
+    println!("native repeat {:?}", m.repeat());
     let probe = match GifDecoderConfig::new().job().probe(&g).unwrap().sequence {
         ImageSequence::Animation { loop_count, .. } => loop_count,
         other => panic!("{other:?}"),
@@ -428,7 +431,7 @@ fn q3_netscape_after_unknown_block_before_first_image() {
     println!("probe {probe:?}, animation decoder {anim:?}");
     assert_eq!(probe, Some(1));
     assert_eq!(anim, Some(1));
-    assert_eq!(m.repeat, zengif::Repeat::Once);
+    assert_eq!(m.repeat(), zengif::Repeat::Once);
     let i = inv(&g);
     println!("{i}");
     assert_eq!(
@@ -454,9 +457,10 @@ fn q4_probe_reads_the_first_gce_subblock() {
     frame_at(&mut g, 0, 0);
     g.push(0x3B);
     let (_, f) = native(&g).unwrap();
-    println!("pixel {:?}", f[0].pixels[0]);
+    println!("pixel {:?}", f[0].as_rgba()[0]);
     assert_eq!(
-        f[0].pixels[0].a, 255,
+        f[0].as_rgba()[0].a,
+        255,
         "the decoder applies the last sub-block: opaque"
     );
     let info = GifDecoderConfig::new().job().probe(&g).unwrap();
@@ -922,7 +926,7 @@ fn one_bit_streams_preserve_pixels_in_narrow_interlaced_frames() {
             for (row, expected) in rows.zip(pixels.chunks_exact(usize::from(width))) {
                 let offset = usize::from(row) * usize::from(width);
                 for (x, &index) in expected.iter().enumerate() {
-                    assert_eq!(frames[0].pixels[offset + x], colors[index as usize]);
+                    assert_eq!(frames[0].as_rgba()[offset + x], colors[index as usize]);
                 }
             }
         }

@@ -99,102 +99,82 @@ fn full_canvas_erasure_survives_palette_windows_and_diff_modes() {
         for window in [0, 1, 3, 50] {
             for diff in [false, true] {
                 let config = EncoderConfig::new()
-                    .dithering(0.0)
-                    .use_transparency(diff)
-                    .shared_palette(window != 0)
-                    .max_buffer_frames(window.max(1));
-                let frames = source
+                    .with_dithering(0.0)
+                    .with_transparency(diff)
+                    .with_shared_palette(window != 0)
+                    .with_max_buffer_frames(window.max(1))
+                    .with_limits(Limits::none());
+                let frames: Vec<FrameInput<'_>> = source
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| FrameInput::new(w, h, i as u16 + 1, p.clone()))
+                    .map(|(i, p)| FrameInput::from_rgba(w, h, i as u16 + 1, p).unwrap())
                     .collect();
-                let output =
-                    zengif::encode_gif(frames, w, h, config, Limits::none(), &enough::Unstoppable)
-                        .unwrap();
-                verify(&output, &source);
+                let output = zengif::EncodeRequest::new(&config)
+                    .encode_frames(&frames)
+                    .unwrap();
+                verify(output.data(), &source);
             }
         }
-        let frames = source
+        let frames: Vec<FrameInput<'_>> = source
             .iter()
             .enumerate()
-            .map(|(i, p)| FrameInput::new(w, h, i as u16 + 1, p.clone()))
+            .map(|(i, p)| FrameInput::from_rgba(w, h, i as u16 + 1, p).unwrap())
             .collect();
-        let output = zengif::encode_gif_shared_palette(
-            frames,
-            w,
-            h,
-            EncoderConfig::new().dithering(0.0),
-            Limits::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
-        verify(&output, &source);
+        let shared_cfg = EncoderConfig::new()
+            .with_dithering(0.0)
+            .with_shared_palette(true)
+            .with_limits(Limits::none());
+        let output = zengif::EncodeRequest::new(&shared_cfg)
+            .encode_frames(&frames)
+            .unwrap();
+        verify(output.data(), &source);
     }
 }
 
 #[test]
 fn supplied_palettes_preserve_clearing_without_a_quantizer() {
     let source = canvases(17, 13);
-    let palette = zengif::Palette::from_rgba(vec![
-        Rgba::TRANSPARENT,
-        Rgba::rgb(255, 0, 0),
-        Rgba::rgb(0, 255, 0),
-        Rgba::rgb(0, 0, 255),
-    ]);
-    let frames = source
+    let palette = zengif::Palette::new(vec![[255, 0, 0], [0, 255, 0], [0, 0, 255]]).unwrap();
+    let frames: Vec<FrameInput<'_>> = source
         .iter()
         .enumerate()
-        .map(|(i, p)| FrameInput::with_palette(17, 13, i as u16 + 1, p.clone(), palette.clone()))
+        .map(|(i, p)| {
+            FrameInput::from_rgba(17, 13, i as u16 + 1, p)
+                .unwrap()
+                .with_remap_palette(palette.as_ref())
+        })
         .collect();
-    let config = EncoderConfig::new().use_transparency(true);
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    let config = config.shared_palette(false);
-    let output =
-        zengif::encode_gif(frames, 17, 13, config, Limits::none(), &enough::Unstoppable).unwrap();
-    verify(&output, &source);
+    let config = EncoderConfig::new()
+        .with_transparency(true)
+        .with_shared_palette(false)
+        .with_limits(Limits::none());
+    let output = zengif::EncodeRequest::new(&config)
+        .encode_frames(&frames)
+        .unwrap();
+    verify(output.data(), &source);
 }
 
 #[test]
 fn clearing_a_display_using_all_256_colors_reserves_a_real_transparent_slot() {
-    let gradient: Vec<_> = (0..=255).map(|v| Rgba::rgb(v, v, v)).collect();
+    let gradient: Vec<_> = (0..=255u8).map(|v| Rgba::rgb(v, v, v)).collect();
+    let grad_pal = zengif::Palette::new((0..=255u8).map(|v| [v, v, v]).collect()).unwrap();
     let clear = vec![Rgba::TRANSPARENT; 256];
-    let frames = vec![
-        FrameInput::with_palette(
-            16,
-            16,
-            1,
-            gradient.clone(),
-            zengif::Palette::from_rgba(gradient.clone()),
-        ),
-        FrameInput::with_palette(
-            16,
-            16,
-            2,
-            clear.clone(),
-            zengif::Palette::from_rgba(vec![Rgba::TRANSPARENT]),
-        ),
+    let clear_pal = zengif::Palette::new(vec![[0, 0, 0]]).unwrap();
+    let frames = [
+        FrameInput::from_rgba(16, 16, 1, &gradient)
+            .unwrap()
+            .with_remap_palette(grad_pal.as_ref()),
+        FrameInput::from_rgba(16, 16, 2, &clear)
+            .unwrap()
+            .with_remap_palette(clear_pal.as_ref()),
     ];
-    let config = EncoderConfig::new();
-    #[cfg(any(
-        feature = "zenquant",
-        feature = "quantette",
-        feature = "imagequant",
-        feature = "quantizr",
-        feature = "color_quant"
-    ))]
-    let config = config.shared_palette(false);
-    let bytes =
-        zengif::encode_gif(frames, 16, 16, config, Limits::none(), &enough::Unstoppable).unwrap();
-    // GIF needs one transparent index in the disposed frame. All colors are
-    // equally frequent here: black merges into gray 1, with every other sample
-    // unchanged. The following canvas must be truly transparent on the wire.
+    let config = EncoderConfig::new()
+        .with_shared_palette(false)
+        .with_limits(Limits::none());
+    let encoded = zengif::EncodeRequest::new(&config)
+        .encode_frames(&frames)
+        .unwrap();
     let mut expected = gradient;
     expected[0] = Rgba::rgb(1, 1, 1);
-    verify(&bytes, &[expected, clear]);
+    verify(encoded.data(), &[expected, clear]);
 }
