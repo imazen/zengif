@@ -151,22 +151,23 @@ arm-bench-macos bench="decode_bench":
     TMPDIR="$HOME/tmp" "$HOME/work/claudehints/scripts/run-heavy" --mem 12G --jobs 4 -- cargo bench -p zengif --bench '{{bench}}' -- --format=llm > "$HOME/tmp/zengif-{{bench}}.log" 2>&1
 
 metadata-check:
-    cargo test --features inventory --test inventory --test inventory_review --test inventory_review_r4 --test inventory_review_r2 --test inventory_feature --test fuzz_regression
+    cargo test --features inventory --test inventory --test fuzz_regression
     cargo clippy --features inventory --lib --tests -- -D warnings
     cargo check --no-default-features
-    cargo test --test inventory_feature
+    cargo test --test inventory feature::
 
 metadata-review-check:
-    cargo test --features inventory --test inventory_review --test inventory_review_r2 --test inventory_review_r4 --test inventory_feature --test fuzz_regression
+    cargo test --features inventory --test inventory review:: --test fuzz_regression
+    cargo test --features inventory --test inventory feature::
     cargo clippy --features inventory --lib --tests -- -D warnings
     cargo check --no-default-features
-    cargo test --test inventory_feature
+    cargo test --test inventory feature::
 
 metadata-oracle:
-    INVENTORY_ORACLE_EXIFTOOL="$(command -v exiftool)" cargo test --features inventory --test inventory_oracle -- --nocapture
+    INVENTORY_ORACLE_EXIFTOOL="$(command -v exiftool)" cargo test --features inventory --test inventory oracle:: -- --nocapture
 
 metadata-portability:
-    CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_RUNNER=env cargo test --target i686-unknown-linux-gnu --features inventory --test inventory --test inventory_review --test inventory_review_r2 --test inventory_review_r4 --test inventory_feature --test fuzz_regression
+    CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_RUNNER=env cargo test --target i686-unknown-linux-gnu --features inventory --test inventory --test fuzz_regression
     cargo check --manifest-path fuzz/Cargo.toml --bin inventory
     just api-doc
 
@@ -185,12 +186,12 @@ metadata-api-validation:
 
 metadata-part-limit-check:
     cargo test --features inventory --test inventory part_cap_is_a_resource_error
-    cargo test --features inventory --test inventory_review max_memory_bounds_the_part_count
-    cargo clippy --features inventory --lib --test inventory --test inventory_review -- -D warnings
+    cargo test --features inventory --test inventory max_memory_bounds_the_part_count
+    cargo clippy --features inventory --lib --test inventory -- -D warnings
 
 metadata-cross-corpus-check:
-    cargo test --features inventory --test inventory check_inventory_on_the_conformance_corpus -- --exact
-    cargo test --features inventory --test inventory well_formed_files_have_no_image_data_tail -- --exact
+    cargo test --features inventory --test inventory conformance::check_inventory_on_the_conformance_corpus -- --exact
+    cargo test --features inventory --test inventory conformance::well_formed_files_have_no_image_data_tail -- --exact
     actionlint .github/workflows/ci.yml
 
 metadata-color-admission-check:
@@ -200,10 +201,10 @@ metadata-color-admission-check:
 
 # Adapter timing and metadata against the pinned shared contract.
 shared-contract-check:
-    cargo test --features inventory --test shared_contracts
-    cargo test --test shared_contracts
-    cargo test --no-default-features --features std --test shared_contracts
-    cargo clippy --features inventory --test shared_contracts -- -D warnings
+    cargo test --features inventory --test integration shared_contracts::
+    cargo test --test integration shared_contracts::
+    cargo test --no-default-features --features std --test integration shared_contracts::
+    cargo clippy --features inventory --test integration -- -D warnings
     cargo test --features inventory --lib codec::
     cargo clippy --features inventory --lib -- -D warnings
 

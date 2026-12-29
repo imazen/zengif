@@ -38,23 +38,35 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
 
-      - name: Metadata inventory and feature boundary
-        run: cargo test --features inventory --test inventory --test inventory_review --test inventory_review_r2 --test inventory_review_r4 --test inventory_feature --test fuzz_regression --test shared_contracts
+      - name: Test (default + inventory)
+        run: cargo nextest run --features inventory
 
-      - name: Test (default features)
-        run: cargo test
+      - name: Doctests
+        run: cargo test --doc
 
   features:
-    name: Feature permutations
+    name: Features (${{ matrix.leg }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+          - no-std-and-interop
+          - quantizers
+          - all-features
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: features-${{ matrix.leg }}
 
       - name: Keep pixel interop optional
+        if: matrix.leg == 'no-std-and-interop'
         shell: bash
         run: |
           check_tree() {
@@ -68,38 +80,54 @@ jobs:
           check_tree
           check_tree --no-default-features
           check_tree --no-default-features --features zenquant
-          cargo test --lib --no-default-features --features rgb-interop
-          cargo test --lib --no-default-features --features imgref-interop
+          cargo nextest run --lib --no-default-features --features rgb-interop
+          cargo nextest run --lib --no-default-features --features imgref-interop
 
       - name: Check (no default features)
+        if: matrix.leg == 'no-std-and-interop'
         run: cargo check --no-default-features
 
       - name: Test (no default features)
-        run: cargo test --no-default-features --lib --tests
+        if: matrix.leg == 'no-std-and-interop'
+        run: cargo nextest run --no-default-features --lib --tests
 
       - name: Test (alloc-only zenquant)
-        run: cargo test --no-default-features --features zenquant --lib --tests
+        if: matrix.leg == 'no-std-and-interop'
+        run: cargo nextest run --no-default-features --features zenquant --lib --tests
 
       - name: Test (std only, no quantizer)
-        run: cargo test --no-default-features --features std
+        if: matrix.leg == 'no-std-and-interop'
+        run: cargo nextest run --no-default-features --features std
+
+      - name: Test (inventory disabled boundary)
+        if: matrix.leg == 'no-std-and-interop'
+        run: cargo nextest run --test inventory -E 'test(feature::)'
 
       - name: Test (quantizr)
-        run: cargo test --features quantizr
+        if: matrix.leg == 'quantizers'
+        run: cargo nextest run --features quantizr
 
       - name: Test (__quantette)
-        run: cargo test --features __quantette
+        if: matrix.leg == 'quantizers'
+        run: cargo nextest run --features __quantette
 
       - name: Test (imagequant)
-        run: cargo test --features imagequant
+        if: matrix.leg == 'quantizers'
+        run: cargo nextest run --features imagequant
 
       - name: Test (color_quant)
-        run: cargo test --features color_quant
+        if: matrix.leg == 'quantizers'
+        run: cargo nextest run --features color_quant
 
       - name: Test (imgref-interop)
-        run: cargo test --features imgref-interop
+        if: matrix.leg == 'all-features'
+        run: cargo nextest run --features imgref-interop
 
       - name: Test (all features)
-        run: cargo test --all-features
+        if: matrix.leg == 'all-features'
+        run: |
+          cargo nextest run --all-features
+          cargo test --all-features --doc
 
   i686:
     name: Test (i686)
@@ -115,7 +143,7 @@ jobs:
       - name: Prefetch inventory corpus on the host
         env:
           CODEC_CORPUS_CACHE: ${{ github.workspace }}/.corpus-cache
-        run: cargo test --features inventory --test inventory check_inventory_on_the_conformance_corpus -- --exact
+        run: cargo test --features inventory --test inventory conformance::check_inventory_on_the_conformance_corpus -- --exact
 
       - name: Test (i686)
         env:
