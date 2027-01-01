@@ -458,6 +458,13 @@ fn pixels_to_gif_rgba(
     let mut rgba = PixelBuf::new_raw_zeroed(w.into(), h.into(), PixelFormat::RGBA8_SRGB)
         .map_err(|_| GifError::AllocationFailed { requested: bytes })?;
     let mut output = rgba.as_view_mut();
+    if desc.layout().sample() == SampleType::U8 {
+        let dst = output
+            .as_contiguous_bytes_mut()
+            .expect("packed GIF RGBA output");
+        crate::quantize::copy_u8_view_to_rgba_bytes(pixels, dst, stop).map_err(CodecError::of)?;
+        return Ok((rgba, w, h));
+    }
     let bpp = desc.layout().bytes_per_pixel();
     for y in 0..pixels.height() {
         stop.check().map_err(GifError::Cancelled)?;
@@ -468,31 +475,6 @@ fn pixels_to_gif_rgba(
             .zip(row.as_chunks_mut::<4>().0)
         {
             let value = match (desc.layout().sample(), desc.layout().order()) {
-                (SampleType::U8, ChannelOrder::Rgb) => {
-                    crate::Rgba::rgb(pixel[0], pixel[1], pixel[2])
-                }
-                (SampleType::U8, ChannelOrder::Gray) => {
-                    crate::Rgba::rgb(pixel[0], pixel[0], pixel[0])
-                }
-                (
-                    SampleType::U8,
-                    ChannelOrder::Rgba
-                    | ChannelOrder::Bgra
-                    | ChannelOrder::Rgbx
-                    | ChannelOrder::Bgrx,
-                ) => {
-                    let (r, b) = if desc.layout().order().is_bgr() {
-                        (pixel[2], pixel[0])
-                    } else {
-                        (pixel[0], pixel[2])
-                    };
-                    let a = if desc.layout().order().has_padding_slot() {
-                        255
-                    } else {
-                        pixel[3]
-                    };
-                    crate::Rgba::new(r, pixel[1], b, a)
-                }
                 (SampleType::F32, layout) => {
                     let mut channels = [0.0; 4];
                     for (i, bytes) in pixel.as_chunks::<4>().0.iter().enumerate() {
