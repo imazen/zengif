@@ -49,6 +49,140 @@ pub(crate) use zenquant_impl::zenquant_quality;
 
 pub(crate) const ZENQUANT_DEFAULT_SAMPLE_CAP: usize = 131_072;
 
+/// Copy and convert a U8 [`PixelView`] (`RGB8`, `RGBA8`, `BGRA8`, `RGBX8`,
+/// `BGRX8`, or `GRAY8`) into tightly packed `RGBA8` bytes via `garb` SIMD,
+/// polling `stop` between 64-row strips.
+pub(crate) fn copy_u8_view_to_rgba_bytes(
+    view: &PixelView<'_>,
+    dst: &mut [u8],
+    stop: &dyn enough::Stop,
+) -> Result<()> {
+    use zenpixels::{ChannelOrder, SampleType};
+
+    let desc = view.format();
+    if desc.layout().sample() != SampleType::U8 {
+        return Err(at!(GifError::UnsupportedOperation(
+            zencodec::UnsupportedOperation::PixelFormat,
+        )));
+    }
+    let order = desc.layout().order();
+    if !matches!(
+        order,
+        ChannelOrder::Rgb
+            | ChannelOrder::Rgba
+            | ChannelOrder::Bgra
+            | ChannelOrder::Rgbx
+            | ChannelOrder::Bgrx
+            | ChannelOrder::Gray
+    ) {
+        return Err(at!(GifError::UnsupportedOperation(
+            zencodec::UnsupportedOperation::PixelFormat,
+        )));
+    }
+
+    let w = usize::try_from(view.width()).unwrap_or(0);
+    let h = usize::try_from(view.height()).unwrap_or(0);
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let dst_stride = w.checked_mul(4).ok_or_else(|| {
+        at!(GifError::AllocationFailed {
+            requested: u64::MAX
+        })
+    })?;
+    let expected = dst_stride.checked_mul(h).ok_or_else(|| {
+        at!(GifError::AllocationFailed {
+            requested: u64::MAX
+        })
+    })?;
+    if dst.len() < expected {
+        return Err(at!(GifError::InvalidEncoderState {
+            message: "destination RGBA buffer shorter than image dimensions",
+        }));
+    }
+    let dst = &mut dst[..expected];
+    let map_size_err = |_: garb::SizeError| {
+        at!(GifError::InvalidEncoderState {
+            message: "pixel layout conversion buffer size mismatch",
+        })
+    };
+
+    const STRIP_ROWS: usize = 64;
+    if let Some((src, src_stride)) = view.as_strided() {
+        let mut y0 = 0usize;
+        while y0 < h {
+            stop.check()
+                .map_err(|reason| at!(GifError::Cancelled(reason)))?;
+            let rows = (h - y0).min(STRIP_ROWS);
+            let src_strip = &src[y0 * src_stride..];
+            let dst_strip = &mut dst[y0 * dst_stride..(y0 + rows) * dst_stride];
+            match order {
+                ChannelOrder::Rgb => garb::bytes::rgb_to_rgba_strided(
+                    src_strip, dst_strip, w, rows, src_stride, dst_stride,
+                )
+                .map_err(map_size_err)?,
+                ChannelOrder::Gray => garb::bytes::gray_to_rgba_strided(
+                    src_strip, dst_strip, w, rows, src_stride, dst_stride,
+                )
+                .map_err(map_size_err)?,
+                ChannelOrder::Bgra => garb::bytes::bgra_to_rgba_strided(
+                    src_strip, dst_strip, w, rows, src_stride, dst_stride,
+                )
+                .map_err(map_size_err)?,
+                ChannelOrder::Bgrx => {
+                    garb::bytes::bgra_to_rgba_strided(
+                        src_strip, dst_strip, w, rows, src_stride, dst_stride,
+                    )
+                    .map_err(map_size_err)?;
+                    garb::bytes::fill_alpha_rgba(dst_strip).map_err(map_size_err)?;
+                }
+                ChannelOrder::Rgba | ChannelOrder::Rgbx => {
+                    if src_stride == dst_stride {
+                        dst_strip.copy_from_slice(&src_strip[..rows * dst_stride]);
+                    } else {
+                        for r in 0..rows {
+                            let sr = &src_strip[r * src_stride..r * src_stride + dst_stride];
+                            let dr = &mut dst_strip[r * dst_stride..(r + 1) * dst_stride];
+                            dr.copy_from_slice(sr);
+                        }
+                    }
+                    if order == ChannelOrder::Rgbx {
+                        garb::bytes::fill_alpha_rgba(dst_strip).map_err(map_size_err)?;
+                    }
+                }
+                _ => unreachable!(),
+            }
+            y0 += rows;
+        }
+    } else {
+        let src_row_bytes = w * desc.layout().bytes_per_pixel();
+        for y in 0..h {
+            if y.is_multiple_of(STRIP_ROWS) {
+                stop.check()
+                    .map_err(|reason| at!(GifError::Cancelled(reason)))?;
+            }
+            let sr = &view.row(y as u32)[..src_row_bytes];
+            let dr = &mut dst[y * dst_stride..(y + 1) * dst_stride];
+            match order {
+                ChannelOrder::Rgb => garb::bytes::rgb_to_rgba(sr, dr).map_err(map_size_err)?,
+                ChannelOrder::Gray => garb::bytes::gray_to_rgba(sr, dr).map_err(map_size_err)?,
+                ChannelOrder::Bgra => garb::bytes::bgra_to_rgba(sr, dr).map_err(map_size_err)?,
+                ChannelOrder::Bgrx => {
+                    garb::bytes::bgra_to_rgba(sr, dr).map_err(map_size_err)?;
+                    garb::bytes::fill_alpha_rgba(dr).map_err(map_size_err)?;
+                }
+                ChannelOrder::Rgba => dr.copy_from_slice(sr),
+                ChannelOrder::Rgbx => {
+                    dr.copy_from_slice(sr);
+                    garb::bytes::fill_alpha_rgba(dr).map_err(map_size_err)?;
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Borrow or pack a [`PixelView`] into contiguous `RGBA8` [`Rgba`] pixels.
 pub(crate) fn view_to_rgba<'a>(view: &PixelView<'a>, pulse: &dyn Pulse) -> Result<Cow<'a, [Rgba]>> {
     pulse
@@ -61,89 +195,29 @@ pub(crate) fn view_to_rgba<'a>(view: &PixelView<'a>, pulse: &dyn Pulse) -> Resul
             requested: u64::MAX
         })
     })?;
-    if *view.format() == PixelFormat::RGBA8_SRGB
+    let fmt = view.format();
+    if *fmt == PixelFormat::RGBA8_SRGB
         && let Ok(slice) = view.as_contiguous_transmute::<Rgba>()
     {
         return Ok(Cow::Borrowed(slice));
     }
-    let mut out = Vec::new();
-    out.try_reserve_exact(total).map_err(|_| {
-        at!(GifError::AllocationFailed {
-            requested: (total as u64).saturating_mul(4),
-        })
-    })?;
-    let fmt = view.format();
-    if *fmt == PixelFormat::RGBA8_SRGB {
-        for (y, row) in view.rows().enumerate() {
-            if y.is_multiple_of(64) {
-                pulse
-                    .check()
-                    .map_err(|reason| at!(GifError::Cancelled(reason)))?;
-            }
-            for px in row.as_chunks::<4>().0 {
-                out.push(Rgba::new(px[0], px[1], px[2], px[3]));
-            }
-        }
-    } else if *fmt == PixelFormat::RGB8_SRGB {
-        for (y, row) in view.rows().enumerate() {
-            if y.is_multiple_of(64) {
-                pulse
-                    .check()
-                    .map_err(|reason| at!(GifError::Cancelled(reason)))?;
-            }
-            for px in row.as_chunks::<3>().0 {
-                out.push(Rgba::rgb(px[0], px[1], px[2]));
-            }
-        }
-    } else if *fmt == PixelFormat::BGRA8_SRGB {
-        for (y, row) in view.rows().enumerate() {
-            if y.is_multiple_of(64) {
-                pulse
-                    .check()
-                    .map_err(|reason| at!(GifError::Cancelled(reason)))?;
-            }
-            for px in row.as_chunks::<4>().0 {
-                out.push(Rgba::new(px[2], px[1], px[0], px[3]));
-            }
-        }
-    } else if *fmt == PixelFormat::RGBX8_SRGB {
-        for (y, row) in view.rows().enumerate() {
-            if y.is_multiple_of(64) {
-                pulse
-                    .check()
-                    .map_err(|reason| at!(GifError::Cancelled(reason)))?;
-            }
-            for px in row.as_chunks::<4>().0 {
-                out.push(Rgba::rgb(px[0], px[1], px[2]));
-            }
-        }
-    } else if *fmt == PixelFormat::BGRX8_SRGB {
-        for (y, row) in view.rows().enumerate() {
-            if y.is_multiple_of(64) {
-                pulse
-                    .check()
-                    .map_err(|reason| at!(GifError::Cancelled(reason)))?;
-            }
-            for px in row.as_chunks::<4>().0 {
-                out.push(Rgba::rgb(px[2], px[1], px[0]));
-            }
-        }
-    } else if *fmt == PixelFormat::GRAY8_SRGB {
-        for (y, row) in view.rows().enumerate() {
-            if y.is_multiple_of(64) {
-                pulse
-                    .check()
-                    .map_err(|reason| at!(GifError::Cancelled(reason)))?;
-            }
-            for &g in row {
-                out.push(Rgba::rgb(g, g, g));
-            }
-        }
-    } else {
+    if *fmt != PixelFormat::RGBA8_SRGB
+        && *fmt != PixelFormat::RGB8_SRGB
+        && *fmt != PixelFormat::BGRA8_SRGB
+        && *fmt != PixelFormat::RGBX8_SRGB
+        && *fmt != PixelFormat::BGRX8_SRGB
+        && *fmt != PixelFormat::GRAY8_SRGB
+    {
         return Err(at!(GifError::UnsupportedOperation(
             zencodec::UnsupportedOperation::PixelFormat,
         )));
     }
+    let mut out = bytemuck::allocation::try_zeroed_vec::<Rgba>(total).map_err(|()| {
+        at!(GifError::AllocationFailed {
+            requested: (total as u64).saturating_mul(4),
+        })
+    })?;
+    copy_u8_view_to_rgba_bytes(view, bytemuck::cast_slice_mut(&mut out), pulse)?;
     Ok(Cow::Owned(out))
 }
 
@@ -518,5 +592,101 @@ mod tests {
         assert_eq!((s[0], s[2]), (0, 9));
         assert_eq!(compute_sample_indices(10, Some(0)), Vec::<usize>::new());
         assert_eq!(compute_sample_indices(10, Some(1)), vec![0]);
+    }
+
+    #[test]
+    fn view_to_rgba_strided_dirty_padding_and_multi_strip() {
+        use how_far::NoPulse;
+
+        for &(w, h) in &[(1u32, 1u32), (3, 2), (17, 5), (33, 70)] {
+            let wu = w as usize;
+            let hu = h as usize;
+            let stride1 = wu + 5;
+            let stride3 = wu * 3 + 7;
+            let stride4 = (wu + 3) * 4 + 3;
+
+            let mut expected_rgb_opaque = Vec::with_capacity(wu * hu);
+            let mut expected_rgba = Vec::with_capacity(wu * hu);
+            let mut expected_gray = Vec::with_capacity(wu * hu);
+
+            let mut rgb = vec![0xA1u8; stride3 * hu];
+            let mut rgba = vec![0xB2u8; stride4 * hu];
+            let mut rgbx = vec![0xC3u8; stride4 * hu];
+            let mut bgra = vec![0xD4u8; stride4 * hu];
+            let mut bgrx = vec![0xE5u8; stride4 * hu];
+            let mut gray = vec![0xF6u8; stride1 * hu];
+
+            for y in 0..hu {
+                for x in 0..wu {
+                    let r = ((x * 19 + y * 13 + 7) & 0xFF) as u8;
+                    let g = ((x * 11 + y * 29 + 5) & 0xFF) as u8;
+                    let b = ((x * 37 + y * 7 + 3) & 0xFF) as u8;
+                    let a = ((x * 23 + y * 17 + 1) & 0xFF) as u8;
+                    let dirty_x = ((x ^ y).wrapping_mul(43) & 0xFE) as u8;
+
+                    expected_rgb_opaque.push(Rgba::rgb(r, g, b));
+                    expected_rgba.push(Rgba::new(r, g, b, a));
+                    expected_gray.push(Rgba::rgb(r, r, r));
+
+                    let o3 = y * stride3 + x * 3;
+                    rgb[o3..o3 + 3].copy_from_slice(&[r, g, b]);
+
+                    let o4 = y * stride4 + x * 4;
+                    rgba[o4..o4 + 4].copy_from_slice(&[r, g, b, a]);
+                    rgbx[o4..o4 + 4].copy_from_slice(&[r, g, b, dirty_x]);
+                    bgra[o4..o4 + 4].copy_from_slice(&[b, g, r, a]);
+                    bgrx[o4..o4 + 4].copy_from_slice(&[b, g, r, dirty_x ^ 0x5A]);
+
+                    gray[y * stride1 + x] = r;
+                }
+            }
+
+            let check = |buf: &[u8], stride: usize, fmt: PixelFormat, expected: &[Rgba]| {
+                let view = PixelView::new(buf, w, h, stride, fmt).unwrap();
+                let got = view_to_rgba(&view, &NoPulse).unwrap();
+                assert_eq!(&*got, expected, "view_to_rgba mismatch ({w}x{h})");
+            };
+
+            check(&rgb, stride3, PixelFormat::RGB8_SRGB, &expected_rgb_opaque);
+            check(
+                &rgbx,
+                stride4,
+                PixelFormat::RGBX8_SRGB,
+                &expected_rgb_opaque,
+            );
+            check(
+                &bgrx,
+                stride4,
+                PixelFormat::BGRX8_SRGB,
+                &expected_rgb_opaque,
+            );
+            check(&rgba, stride4, PixelFormat::RGBA8_SRGB, &expected_rgba);
+            check(&bgra, stride4, PixelFormat::BGRA8_SRGB, &expected_rgba);
+            check(&gray, stride1, PixelFormat::GRAY8_SRGB, &expected_gray);
+
+            // Also verify GifEncoder::encode matches byte-for-byte on strided 4bpp layouts.
+            #[cfg(feature = "zenquant")]
+            if w <= 17 {
+                use zencodec::encode::{EncodeJob as _, Encoder as _, EncoderConfig as _};
+                let encode_one = |buf: &[u8], stride: usize, fmt: PixelFormat| {
+                    let view = PixelView::new(buf, w, h, stride, fmt).unwrap();
+                    crate::GifEncoderConfig::new()
+                        .job()
+                        .encoder()
+                        .unwrap()
+                        .encode(view)
+                        .unwrap()
+                        .into_vec()
+                };
+                let out_rgb = encode_one(&rgb, stride3, PixelFormat::RGB8_SRGB);
+                assert_eq!(encode_one(&rgbx, stride4, PixelFormat::RGBX8_SRGB), out_rgb);
+                assert_eq!(encode_one(&bgrx, stride4, PixelFormat::BGRX8_SRGB), out_rgb);
+                let out_rgba = encode_one(&rgba, stride4, PixelFormat::RGBA8_SRGB);
+                assert_eq!(
+                    encode_one(&bgra, stride4, PixelFormat::BGRA8_SRGB),
+                    out_rgba
+                );
+            }
+        }
     }
 }
