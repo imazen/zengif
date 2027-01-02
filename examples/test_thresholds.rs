@@ -1,7 +1,6 @@
 //! Test different RMSE thresholds for hybrid mode
 
-use fast_ssim2::PixelSlice;
-use imgref::ImgVec;
+use fast_ssim2::{PixelFormat, PixelView};
 use std::fs;
 use std::path::Path;
 use zengif::{Decoder, Encoder, EncoderConfig, FrameInput, Limits, Repeat, Rgba};
@@ -18,15 +17,18 @@ fn decode_to_frames(data: &[u8]) -> Option<(u16, u16, Vec<Vec<Rgba>>)> {
 }
 
 fn compute_ssim2(orig: &[Rgba], enc: &[Rgba], w: usize, h: usize) -> f64 {
-    let o: Vec<rgb::Rgb<u8>> = orig.iter().map(|p| rgb::Rgb::new(p.r, p.g, p.b)).collect();
-    let e: Vec<rgb::Rgb<u8>> = enc.iter().map(|p| rgb::Rgb::new(p.r, p.g, p.b)).collect();
-    let original = ImgVec::new(o, w, h);
-    let encoded = ImgVec::new(e, w, h);
-    fast_ssim2::compute_ssimulacra2(
-        &PixelSlice::from(original.as_ref()).erase(),
-        &PixelSlice::from(encoded.as_ref()).erase(),
-    )
-    .unwrap_or(-1.0)
+    let o: Vec<u8> = orig.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+    let e: Vec<u8> = enc.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+    let (Ok(w), Ok(h)) = (u32::try_from(w), u32::try_from(h)) else {
+        return -1.0;
+    };
+    let Ok(original) = PixelView::from_bytes(&o, w, h, PixelFormat::RGB8_SRGB) else {
+        return -1.0;
+    };
+    let Ok(encoded) = PixelView::from_bytes(&e, w, h, PixelFormat::RGB8_SRGB) else {
+        return -1.0;
+    };
+    fast_ssim2::compute_ssimulacra2(&original, &encoded).unwrap_or(-1.0)
 }
 
 fn test_gif(path: &Path, thresholds: &[f32]) {

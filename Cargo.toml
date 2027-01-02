@@ -63,7 +63,7 @@ how-far = { version = "0.1.0", default-features = false }
 bytemuck = { version = "1.25.2", features = ["derive", "extern_crate_alloc"] }
 
 # Derive Error/Display for error types (no_std compatible)
-thiserror = { version = "2.0.21", default-features = false }
+thiserror = { version = "2.0.32", default-features = false }
 
 # Shared codec traits and metadata (also used in alloc-only builds).
 zencodec = { version = ">=0.2.0, <0.3.0", default-features = false }
@@ -73,12 +73,12 @@ zenmeta = { version = "0.1", default-features = false }
 # zennode = { path = "../zennode/zennode", optional = true, default-features = false, features = ["derive"] }
 zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
 linear-srgb = { version = "0.7.1", default-features = false, features = ["avx512"] }
-garb = { version = "0.3.0", default-features = false }
+garb = { version = "0.3.1", default-features = false }
 
 # Color quantization backends (optional)
 imagequant = { version = "4.4.1", optional = true }
 quantizr = { version = "1.4.3", optional = true }
-zenquant = { git = "https://github.com/imazen/zenquant.git", rev = "e909d9e70191219116e6b8ad86bfa5d652c78b7e", optional = true, default-features = false }
+zenquant = { git = "https://github.com/imazen/zenquant.git", rev = "00b2b160f628c92fec61f274f274845c688122af", optional = true, default-features = false }
 quantette = { version = "0.6.0", optional = true, default-features = false, features = ["kmeans", "std"] }
 color_quant = { version = "2.0.0", optional = true }
 
@@ -95,7 +95,7 @@ gif = { version = "0.14.2", default-features = false, features = ["std"] }
 # (e.g. `check_decode_truncation_series`).
 zencodec-testkit = ">=0.2.0, <0.3.0"
 # Build and parse standards-compliant ICC fixtures without a binary test asset.
-moxcms = { version = "0.9.2", default-features = false }
+moxcms = { version = "0.9.3", default-features = false }
 almost-enough = "0.4.5"
 zenutils-fuzz = "0.1.0"
 imgref = "1.12.3"
@@ -106,7 +106,7 @@ archmage = { version = "0.9.33", features = ["std", "testable_dispatch"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 zenbench = { version = "0.1.12", features = ["criterion-compat"] }
 # Quality metrics for quantizer comparison tests
-fast-ssim2 = { version = "0.9.1", features = ["imgref"] }
+fast-ssim2 = "0.10.1"
 # PNG decoding for quantizer quality tests
 png = "0.18.1"
 

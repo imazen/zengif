@@ -72,28 +72,24 @@ fn decode_png(path: &Path) -> Option<(Vec<Rgba>, u32, u32)> {
 /// Calculate SSIMULACRA2 score between original and quantized frames.
 /// Returns a score where higher is better (max ~100).
 fn calculate_ssim2(original: &[Rgba], quantized: &[Rgba], width: usize, height: usize) -> f64 {
-    use fast_ssim2::PixelSlice;
-    use imgref::ImgVec;
+    use fast_ssim2::{PixelFormat, PixelView};
 
-    // Convert RGBA to RGB arrays for fast-ssim2
-    let orig_rgb: Vec<rgb::Rgb<u8>> = original
-        .iter()
-        .map(|p| rgb::Rgb::new(p.r, p.g, p.b))
-        .collect();
-    let quant_rgb: Vec<rgb::Rgb<u8>> = quantized
-        .iter()
-        .map(|p| rgb::Rgb::new(p.r, p.g, p.b))
-        .collect();
+    // Convert RGBA to packed RGB bytes for fast-ssim2
+    let orig_rgb: Vec<u8> = original.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+    let quant_rgb: Vec<u8> = quantized.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
 
-    let orig_img = ImgVec::new(orig_rgb, width, height);
-    let quant_img = ImgVec::new(quant_rgb, width, height);
+    let (Ok(w), Ok(h)) = (u32::try_from(width), u32::try_from(height)) else {
+        return 0.0;
+    };
+    let Ok(orig_view) = PixelView::from_bytes(&orig_rgb, w, h, PixelFormat::RGB8_SRGB) else {
+        return 0.0;
+    };
+    let Ok(quant_view) = PixelView::from_bytes(&quant_rgb, w, h, PixelFormat::RGB8_SRGB) else {
+        return 0.0;
+    };
 
     // Calculate SSIMULACRA2 score
-    fast_ssim2::compute_ssimulacra2(
-        &PixelSlice::from(orig_img.as_ref()).erase(),
-        &PixelSlice::from(quant_img.as_ref()).erase(),
-    )
-    .unwrap_or(0.0)
+    fast_ssim2::compute_ssimulacra2(&orig_view, &quant_view).unwrap_or(0.0)
 }
 
 /// Calculate MSE (Mean Squared Error) between original and quantized frames.
